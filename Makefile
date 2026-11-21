@@ -58,6 +58,9 @@ help:
 	@echo "  make scp-pull                                    # Pull all remote artefacts"
 	@echo "  make scp-pull FOLDER=results_2024                # Pull remote artefacts/results_2024"
 	@echo ""
+	@echo "Release:"
+	@echo "  make release TAG=x.y.z  - Check, test, build, tag, publish to PyPI, push main and tag"
+	@echo ""
 	@echo "====================================================================="
 
 # Check configuration
@@ -178,3 +181,47 @@ list-local:
 	@echo ""
 	@echo "Artefacts ($(LOCAL_ARTEFACTS)):"
 	@ls -lh $(LOCAL_ARTEFACTS) 2>/dev/null || echo "Directory not found"
+
+# ===================================================================
+# Release
+# ===================================================================
+# Usage: make release TAG=0.19.0
+# The version in pyproject.toml and a "## $(TAG)" section in CHANGELOG.md
+# are committed on main before this runs. The target checks that, runs the
+# tests, builds from an empty dist/, tags v$(TAG), publishes to PyPI and
+# pushes main and the tag.
+
+PACKAGE := vectormesh
+
+.PHONY: release release-check
+
+release-check:
+	@if [ -z "$(TAG)" ]; then echo "ERROR: usage: make release TAG=x.y.z"; exit 1; fi
+	@echo "$(TAG)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || \
+		(echo "ERROR: TAG must be x.y.z, got '$(TAG)'"; exit 1)
+	@[ "$$(git rev-parse --abbrev-ref HEAD)" = "main" ] || \
+		(echo "ERROR: releases are made from main"; exit 1)
+	@[ -z "$$(git status --porcelain)" ] || \
+		(echo "ERROR: working tree is not clean"; git status --short; exit 1)
+	@git fetch --quiet origin main
+	@git merge-base --is-ancestor origin/main HEAD || \
+		(echo "ERROR: main is behind origin/main; pull first"; exit 1)
+	@[ "$$(uv version --short)" = "$(TAG)" ] || \
+		(echo "ERROR: pyproject.toml has version $$(uv version --short), not $(TAG)"; exit 1)
+	@grep -q '^## $(TAG)$$' CHANGELOG.md || \
+		(echo "ERROR: CHANGELOG.md has no '## $(TAG)' section"; exit 1)
+	@! git rev-parse -q --verify "refs/tags/v$(TAG)" >/dev/null || \
+		(echo "ERROR: tag v$(TAG) already exists"; exit 1)
+	@! curl -sf -o /dev/null "https://pypi.org/pypi/$(PACKAGE)/$(TAG)/json" || \
+		(echo "ERROR: $(PACKAGE) $(TAG) is already on PyPI"; exit 1)
+	@echo "Release checks OK for $(PACKAGE) $(TAG)"
+
+release: release-check
+	uv run pytest -q
+	rm -rf dist
+	uv build
+	git tag -a "v$(TAG)" -m "$(PACKAGE) $(TAG)"
+	uv publish
+	git push origin main
+	git push origin "v$(TAG)"
+	@echo "Released $(PACKAGE) $(TAG)"
