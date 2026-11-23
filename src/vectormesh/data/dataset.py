@@ -139,14 +139,14 @@ class LabelEncoder:
             "unique_codes": self.unique_codes,
             "unknown_idx": self.unknown_idx,
         }
-        with open(filepath, "w") as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
 
     @classmethod
     def from_file(cls, filepath: str | Path) -> "LabelEncoder":
         """Load an encoder from a JSON file."""
         filepath = Path(filepath)
-        with open(filepath, "r") as f:
+        with open(filepath, "r", encoding="utf-8") as f:
             data = json.load(f)
 
         # Create a minimal instance without calling __init__
@@ -164,7 +164,7 @@ class LabelEncoder:
 def aktes_threshold(file_path: Path, threshold: int) -> tuple[Dataset, set[int]]:
     # load texts from jsonl
     texts = []
-    with open(file_path) as f:
+    with open(file_path, encoding="utf-8") as f:
         for i, line in enumerate(f):
             record = json.loads(line)
             texts.append((record["text"], record["rechtsfeitcodes"]))

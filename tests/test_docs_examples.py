@@ -36,7 +36,7 @@ N_CLASSES = 3
 
 def _section_code(heading: str) -> str:
     """The first python block under the heading that starts with ``heading``."""
-    text = DOC.read_text()
+    text = DOC.read_text(encoding="utf-8")
     start = text.index(f"\n## {heading}")
     match = re.search(r"```python\n(.*?)```", text[start:], re.DOTALL)
     assert match is not None, f"no python block under {heading}"
@@ -74,7 +74,7 @@ def _write_cache(path: Path, n: int, seed: int) -> None:
         "created_at": "2026-01-01T00:00:00",
         "num_observations": n,
     }
-    (path / "metadata.json").write_text(json.dumps(metadata))
+    (path / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
 
 
 @pytest.fixture
@@ -127,7 +127,9 @@ def test_trainable_runs_one_trial(template, reported, mechanism):
 
 
 def test_every_searched_mechanism_has_a_builder(template):
-    doc_choices = re.search(r'"mechanism": tune.choice\((\[.*?\])\)', DOC.read_text())
+    doc_choices = re.search(
+        r'"mechanism": tune.choice\((\[.*?\])\)', DOC.read_text(encoding="utf-8")
+    )
     assert doc_choices is not None
     assert set(json.loads(doc_choices.group(1))) == set(template["MECHANISMS"])
 
@@ -188,7 +190,7 @@ def test_whole_block_runs_under_real_ray(tmp_path, monkeypatch):
 
 def _section_blocks(doc: Path, heading: str) -> list[str]:
     """Every python block in the section whose heading starts with ``## heading``."""
-    text = doc.read_text()
+    text = doc.read_text(encoding="utf-8")
     start = text.index(f"\n## {heading}")
     end = text.find("\n## ", start + 1)
     section = text[start:end] if end != -1 else text[start:]

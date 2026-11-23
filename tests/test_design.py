@@ -159,7 +159,9 @@ def test_show_prints_every_combination(capsys):
 
 
 def test_the_design_example_in_the_docs_prints_what_the_docs_show(capsys):
-    doc = (Path(__file__).parent.parent / "docs" / "05-architectures.md").read_text()
+    doc = (Path(__file__).parent.parent / "docs" / "05-architectures.md").read_text(
+        encoding="utf-8"
+    )
     section = doc[doc.index("## 5.8") :]
     code = re.search(r"```python\n(.*?)```", section, re.DOTALL)
     shown = re.search(r"```\n(project=False.*?)```", section, re.DOTALL)

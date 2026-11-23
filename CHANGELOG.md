@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.1
+
+### Fixed
+
+- **Files are read and written as UTF-8 on every platform.** Cache metadata, `LabelEncoder`
+  files, the JSONL that `aktes_threshold` loads and the staged `metadata.json` of a push name
+  `encoding="utf-8"`. Without it Windows decodes them with its code page (cp1252), which garbles
+  or rejects the Dutch text of the aktes. A test fails on any text-mode `open`,
+  `read_text`, `write_text` or `subprocess(..., text=True)` without an encoding.
+
 ## 0.19.0
 
 ### Added

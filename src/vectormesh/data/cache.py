@@ -320,7 +320,7 @@ class VectorCache(Cachable, Generic[TVectorizer], TorchDataset[Any]):  # noqa: P
     def _write(new_dataset: Dataset, filepath: Path, metadata: dict) -> None:
         """Persist the vectorized dataset and its metadata.json to disk."""
         new_dataset.save_to_disk(filepath)
-        with open(filepath / "metadata.json", "w") as f:
+        with open(filepath / "metadata.json", "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2)
         logger.success("Vectorization complete.")
 
@@ -340,7 +340,7 @@ class VectorCache(Cachable, Generic[TVectorizer], TorchDataset[Any]):  # noqa: P
         dataset: Dataset = loaded_data
         dataset.set_format(type="torch")
         metadata_path = path / "metadata.json"
-        with open(metadata_path, "r") as f:
+        with open(metadata_path, "r", encoding="utf-8") as f:
             metadata = json.load(f)
 
         logger.success(f"Cache loaded from {path}")
@@ -683,7 +683,7 @@ class VectorCache(Cachable, Generic[TVectorizer], TorchDataset[Any]):  # noqa: P
                     repo_type="dataset",
                     token=token,
                 )
-                with open(path) as f:
+                with open(path, encoding="utf-8") as f:
                     splits[other] = json.load(f)
             except Exception as e:  # noqa: BLE001  # pragma: no cover - network path
                 logger.warning(
@@ -973,7 +973,7 @@ class VectorCache(Cachable, Generic[TVectorizer], TorchDataset[Any]):  # noqa: P
             logger.info(f"No existing metadata found at {path}, creating new metadata.")
             return new_metadata
         logger.info(f"Updating existing metadata found at {path}.")
-        with open(metadata_path, "r") as f:
+        with open(metadata_path, "r", encoding="utf-8") as f:
             metadata = json.load(f)
         metadata.update(new_metadata)
         return metadata

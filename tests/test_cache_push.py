@@ -15,6 +15,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from datasets import (
@@ -86,7 +87,7 @@ class StubApi:
     have travelled rather than on the arguments alone.
     """
 
-    calls: list[tuple[str, dict]] = []
+    calls: ClassVar[list[tuple[str, dict]]] = []
 
     def __init__(self, token=None):
         self.token = token
@@ -96,7 +97,7 @@ class StubApi:
 
     def upload_folder(self, **kwargs):
         folder = Path(kwargs["folder_path"])
-        with open(folder / "metadata.json") as f:
+        with open(folder / "metadata.json", encoding="utf-8") as f:
             kwargs["metadata"] = json.load(f)
         kwargs["files"] = sorted(p.name for p in folder.rglob("*") if p.is_file())
         kwargs["columns"] = load_from_disk(folder).column_names
@@ -164,7 +165,7 @@ def test_stale_map_cache_files_are_not_uploaded(cache: VectorCache, tmp_path, st
     """A `cache-<hash>.arrow` next to the cache is the ~50 MB nobody meant to publish."""
     folder = tmp_path / cache.name
     cache.dataset.with_format(None).save_to_disk(folder)
-    with open(folder / "metadata.json", "w") as f:
+    with open(folder / "metadata.json", "w", encoding="utf-8") as f:
         json.dump(cache.metadata, f)
     (folder / "cache-deadbeef.arrow").write_bytes(b"x" * 10_000)
 
@@ -182,7 +183,7 @@ def test_stage_payload_refuses_unexpected_files(cache: VectorCache, tmp_path):
     """
     staged = tmp_path / "staged"
     staged.mkdir()
-    (staged / "notes.txt").write_text("hello")
+    (staged / "notes.txt").write_text("hello", encoding="utf-8")
 
     with pytest.raises(VectorMeshError, match="arrow and json only"):
         hub.stage_payload(cache.dataset.with_format(None), cache.metadata, staged)
@@ -363,7 +364,8 @@ def test_card_covers_every_split_in_the_repo(cache: VectorCache, monkeypatch, tm
     published.write_text(
         json.dumps(
             dict(_metadata(["label", "source_idx", "embed"]), num_observations=99)
-        )
+        ),
+        encoding="utf-8",
     )
     asked = []
 
