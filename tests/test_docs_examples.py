@@ -1,27 +1,15 @@
-"""The examples in the docs run against the current API: the §9.5 trainable template in
+"""The examples in the docs run against the current API: the search of
 docs/09-architecture-search.md, and the convolution and recurrence examples in
 docs/04-components.md (§4.5c, §4.5d), which are executed whole, their asserts included.
 
-What runs where for §9.5:
-
-- The template is extracted from the markdown. Everything before the ``tune.Tuner(``
-  call (imports, ``MECHANISMS``, ``trainable``) is executed here, and ``trainable`` is
-  called directly with a config on a tiny synthetic cache pair, the way a ray worker
-  calls it. Ray is not a vectormesh dependency, so in these tests ``ray`` is a stub
-  whose ``tune.report`` records the reported dict; everything that touches vectormesh
-  (cache loading, collation, components, ``Trainer``) is real.
-- The tail from ``tune.Tuner(`` on is not executed there. It is parsed with ``ast`` and
-  the ``tune.*`` names it uses are compared with the expected set.
-- With ``ray`` and ``hyperopt`` installed, one test runs the whole block for real with
-  one sample and one epoch.
+What runs for chapter 9: the blocks of §9.3 (the baseline), §9.4 (the space) and §9.5 (the
+objective and the study) are extracted from the markdown and executed against a tiny
+synthetic cache pair, with a real Optuna study in a sqlite file. The blocks that read the
+study (§9.6, §9.7) run on that study afterwards.
 """
 
-import ast
-import importlib
 import json
 import re
-import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -77,115 +65,85 @@ def _write_cache(path: Path, n: int, seed: int) -> None:
     (path / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
 
 
-@pytest.fixture
-def reported(monkeypatch) -> list[dict]:
-    """Stand in for ray, returning the list that ``tune.report`` appends to."""
-    calls: list[dict] = []
-    tune = types.SimpleNamespace(report=calls.append)
-    modules = {
-        "ray": types.SimpleNamespace(tune=tune),
-        "ray.tune": tune,
-        "ray.tune.search": types.SimpleNamespace(),
-        "ray.tune.search.hyperopt": types.SimpleNamespace(HyperOptSearch=object),
+def _chapter_code(tmp_path: Path, n_trials: int) -> str:
+    """The blocks of §9.3 to §9.5 as one script, on the synthetic caches of `tmp_path`."""
+    code = "\n".join(_section_code(h) for h in ("9.3", "9.4", "9.5"))
+    swaps = {
+        'Path("artefacts/my_dataset_train")': f"Path({str(tmp_path / 'train')!r})",
+        'Path("artefacts/my_dataset_test")': f"Path({str(tmp_path / 'test')!r})",
+        '"sqlite:///artefacts/search.db"': repr(f"sqlite:///{tmp_path / 'search.db'}"),
+        "MAX_EPOCHS = 200": "MAX_EPOCHS = 2",
+        "n_trials=24": f"n_trials={n_trials}",
     }
-    for name, module in modules.items():
-        monkeypatch.setitem(sys.modules, name, module)
-    return calls
+    for old, new in swaps.items():
+        assert old in code, old
+        code = code.replace(old, new)
+    return code
 
 
 @pytest.fixture
-def template(tmp_path, reported, monkeypatch) -> dict:
-    """The §9.5 block executed up to (not including) the ``Tuner`` call, with the cache
-    paths pointed at synthetic caches."""
-    code = _section_code("9.5")
-    head, sep, _ = code.partition("\ntuner = tune.Tuner(")
-    assert sep, "the §9.5 block must end in a tune.Tuner(...) call"
-    monkeypatch.chdir(tmp_path)  # the trainable's logdir is relative to the cwd
-    namespace: dict = {"__name__": "docs_example"}
-    exec(compile(head, str(DOC), "exec"), namespace)  # noqa: S102
+def chapter(tmp_path, monkeypatch) -> dict:
+    """§9.3 to §9.5 executed with a study of three trials."""
+    monkeypatch.chdir(tmp_path)  # the objective's logdir is relative to the cwd
     _write_cache(tmp_path / "train", n=24, seed=0)
     _write_cache(tmp_path / "test", n=12, seed=1)
-    namespace["TRAIN_CACHE"] = tmp_path / "train"
-    namespace["TEST_CACHE"] = tmp_path / "test"
+    namespace: dict = {"__name__": "docs_example"}
+    exec(compile(_chapter_code(tmp_path, 3), str(DOC), "exec"), namespace)  # noqa: S102
     return namespace
 
 
 @pytest.mark.parametrize("mechanism", ["plain", "gate", "highway", "moe"])
-def test_trainable_runs_one_trial(template, reported, mechanism):
-    config = {
-        "mechanism": mechanism,
-        "hidden": 16,
-        "lr": 1e-3,
-        "n_experts": 2,
-        "expert_hidden": 16,
-        "epochs": 2,
-    }
-    template["trainable"](config)
+def test_objective_runs_one_trial(chapter, mechanism):
+    import optuna
 
-    assert len(reported) == 1
-    assert 0.0 <= reported[0]["accuracy"] <= 1.0
+    params = {"mechanism": mechanism, "hidden": 64, "lr": 1e-3}
+    if mechanism == "moe":
+        params |= {"n_experts": 2, "expert_hidden": 64}
+    score = chapter["objective"](optuna.trial.FixedTrial(params))
+
+    assert 0.0 <= score <= 1.0
 
 
-def test_every_searched_mechanism_has_a_builder(template):
+def test_every_searched_mechanism_has_a_builder(chapter):
     doc_choices = re.search(
-        r'"mechanism": tune.choice\((\[.*?\])\)', DOC.read_text(encoding="utf-8")
+        r'"mechanism", (\[.*?\])\)', DOC.read_text(encoding="utf-8")
     )
     assert doc_choices is not None
-    assert set(json.loads(doc_choices.group(1))) == set(template["MECHANISMS"])
+    assert set(json.loads(doc_choices.group(1))) == set(chapter["MECHANISMS"])
 
 
-def test_tuner_tail_uses_the_expected_tune_names():
-    code = _section_code("9.5")
-    _, sep, tail = code.partition("\ntuner = tune.Tuner(")
-    assert sep
-    tree = ast.parse("tuner = tune.Tuner(" + tail)
-    names = {
-        node.attr
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "tune"
-    }
-    assert names == {"Tuner", "TuneConfig", "RunConfig"}
+def test_the_first_trial_is_the_baseline(chapter):
+    study = chapter["study"]
+    first = study.trials[0]
+    assert first.user_attrs["role"] == "baseline"
+    assert first.params == chapter["BASELINE"]
+    assert len(study.trials) == 3
+    assert {"train_seconds", "n_params", "stopped_epoch"} <= set(first.user_attrs)
 
 
-@pytest.mark.integration
-def test_whole_block_runs_under_real_ray(tmp_path, monkeypatch):
-    ray = pytest.importorskip("ray")
-    pytest.importorskip("hyperopt")
-    monkeypatch.setenv("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
-    monkeypatch.chdir(tmp_path)
-    _write_cache(tmp_path / "train", n=24, seed=0)
-    _write_cache(tmp_path / "test", n=12, seed=1)
-    code = _section_code("9.5")
-    code = code.replace(
-        'Path("artefacts/my_dataset_train")', f"Path({str(tmp_path / 'train')!r})"
-    )
-    code = code.replace(
-        'Path("artefacts/my_dataset_test")', f"Path({str(tmp_path / 'test')!r})"
-    )
-    code = code.replace("num_samples=24", "num_samples=1")
-    code = code.replace(
-        'Path("ray_results").resolve()', repr(str(tmp_path / "ray_results"))
-    )
-    tune = importlib.import_module("ray.tune")
+def test_a_conditional_axis_is_sampled_only_with_its_mechanism(chapter):
+    for trial in chapter["study"].trials:
+        assert ("n_experts" in trial.params) == (trial.params["mechanism"] == "moe")
 
-    namespace: dict = {
-        "__name__": "docs_example",
-        "param_space": {
-            "mechanism": "plain",
-            "hidden": 16,
-            "lr": tune.loguniform(1e-4, 1e-2),  # HyperOpt needs one sampled axis
-            "n_experts": 2,
-            "expert_hidden": 16,
-            "epochs": 1,
-        },
-    }
-    try:
-        exec(compile(code, str(DOC), "exec"), namespace)  # noqa: S102
-        assert namespace["results"].get_dataframe()["accuracy"].notna().all()
-    finally:
-        ray.shutdown()
+
+def test_the_blocks_that_read_the_study_run(chapter, capsys):
+    chapter["cosine_floor"] = 0.5
+    for heading in ("9.6", "9.7"):
+        for block in _section_blocks(DOC, heading):
+            exec(compile(block, str(DOC), "exec"), chapter)  # noqa: S102
+    out = capsys.readouterr().out
+    assert "params_mechanism" in out
+    assert "best trial" in out
+    roles = [t.user_attrs.get("role") for t in chapter["study"].trials]
+    assert roles.count("rerun") == 2
+
+
+def test_running_the_script_again_goes_on_without_a_second_baseline(chapter, tmp_path):
+    namespace: dict = {"__name__": "docs_example"}
+    exec(compile(_chapter_code(tmp_path, 1), str(DOC), "exec"), namespace)  # noqa: S102
+    trials = namespace["study"].trials
+    assert len(trials) == 4
+    assert [t.user_attrs.get("role") for t in trials].count("baseline") == 1
 
 
 def _section_blocks(doc: Path, heading: str) -> list[str]:

@@ -1,4 +1,4 @@
-# 9. Searching architectures with Ray Tune
+# 9. Searching architectures with Optuna
 
 The rest of these docs are about *building* a pipeline: picking components, composing them,
 getting the shapes right. This chapter is about what to do once you have more than one plausible
@@ -9,7 +9,7 @@ pipeline and no principled way to pick between them by staring at the code.
 Every component in this library trains on a frozen cache. That means a training run costs
 seconds to low minutes, not hours. Once a run is that cheap, hand-tuning stops being a reasonable
 default — you can no longer claim you picked a width, a learning rate, or a gating mechanism by
-intuition when checking twenty options would have cost a coffee. [Ray Tune](https://docs.ray.io/en/latest/tune/index.html)
+intuition when checking twenty options would have cost a coffee. [Optuna](https://optuna.org)
 is the tool this course uses to hand that search to an algorithm and read what comes back,
 including the parts that are disappointing.
 
@@ -46,54 +46,59 @@ This number is a **floor**, not a target: if a trained pipeline cannot clear it,
 almost never the architecture — it is more likely the label quality, the encoder choice, or a
 data-loading bug. Running this before writing a single `NeuralNet` call catches those problems
 before they get mistaken for an architecture result three hours later. It also gives you a second,
-independent number to sanity-check the trained baseline in the next section against.
+independent number to read the trained baseline of the next section against.
 
-## 9.3 A trained baseline, with a seed spread
+## 9.3 A trained baseline
 
 A search without a trained baseline is unreadable. If you do not know what the simplest possible
-pipeline scores, you cannot tell whether the search's best trial is a real discovery or a
-rounding error.
+pipeline scores, you cannot tell whether the search's best trial found something or only matched
+what a plain head already does.
 
-Establish it *before* writing a search space, and establish it with more than one seed:
+The baseline is one point of the search space: the simplest configuration in it.
 
 ```python
-import numpy as np
-import torch
-
-def run(model, train_dl, test_dl) -> float:
-    ...  # train + evaluate, return one metric
-
-def seed_spread(make_model, train_dl, test_dl, seeds: int = 5) -> np.ndarray:
-    out = []
-    for seed in range(seeds):
-        torch.manual_seed(seed)
-        out.append(run(make_model(), train_dl, test_dl))
-    return np.array(out)
-
-baseline = seed_spread(lambda: Serial([MaskedMeanAggregator(), NeuralNet(dim, n_classes)]), tr, te)
-print(f"baseline: {baseline.mean():.4f} +/- {baseline.std():.4f}")
+BASELINE = {"mechanism": "plain", "hidden": 128, "lr": 1e-3}
 ```
 
-The `std` is the number that decides what counts as a win later (§9.7). A search result that
-beats the mean by less than this spread has not beaten anything — it has produced another sample
-from the same distribution.
+§9.5 runs it as the first trial of the study, through the same function as every other trial, so
+it is trained and scored on the same split and metric as the trials it is read against.
+
+**Once is the default.** Training is partly stochastic: the same configuration from another seed
+lands a little elsewhere, most of all after a short run on little data. Running the baseline
+again shows how far apart two runs land, and whether that is worth its price depends on what a
+run costs:
+
+- A run of seconds: run it three times. It costs almost nothing, and you see the spread.
+- A run of minutes: run it once. Three runs of everything turn a study of twenty minutes into one
+  of an hour, and the hour rarely tells you more than the twenty minutes did.
+
+Repeat an expensive run only when the repeat adds something you need (two candidates so close
+that the choice between them hangs on it) and you choose to spend the time on it. More epochs and
+more data also narrow the band a result lands in, and they improve the model while they do.
 
 ## 9.4 The search space
 
-One dictionary describes every configuration you are willing to consider. Use `tune.choice` for
-categorical axes, `tune.uniform` / `tune.loguniform` for continuous ones:
+In Optuna the space is a function: each call to `trial.suggest_*` names an axis and its range,
+and returns the value this trial gets. `suggest_categorical` for a choice, `suggest_float` and
+`suggest_int` for a range, with `log=True` where the scale is multiplicative:
 
 ```python
-from ray import tune
+import optuna
 
-param_space = {
-    "mechanism": tune.choice(["plain", "gate", "highway", "moe"]),
-    "hidden": tune.choice([64, 128, 256]),
-    "lr": tune.loguniform(1e-4, 3e-3),
-    "n_experts": tune.choice([2, 4, 8]),        # only read when mechanism == "moe"
-    "expert_hidden": tune.choice([64, 128]),    # only read when mechanism == "moe"
-    "epochs": MAX_EPOCHS,                       # a ceiling, not a fixed count — see §9.5
-}
+MAX_EPOCHS = 200  # a ceiling, not a fixed count — see §9.5
+
+
+def space(trial: optuna.Trial) -> dict:
+    config = {
+        "mechanism": trial.suggest_categorical("mechanism", ["plain", "gate", "highway", "moe"]),
+        "hidden": trial.suggest_categorical("hidden", [64, 128, 256]),
+        "lr": trial.suggest_float("lr", 1e-4, 3e-3, log=True),
+        "epochs": MAX_EPOCHS,
+    }
+    if config["mechanism"] == "moe":
+        config["n_experts"] = trial.suggest_categorical("n_experts", [2, 4, 8])
+        config["expert_hidden"] = trial.suggest_categorical("expert_hidden", [64, 128])
+    return config
 ```
 
 Two things worth naming explicitly:
@@ -102,36 +107,34 @@ Two things worth naming explicitly:
   question is "does `moe` beat `plain`?", `hidden` and `lr` must be searched *alongside*
   `mechanism` — otherwise a difference you attribute to the mechanism might just be an unlucky
   learning rate.
-- **Conditional parameters are a known, accepted inefficiency here.** `n_experts` only matters
-  when `mechanism == "moe"`, but most search algorithms (including the `HyperOptSearch` used
-  below) do not know that and will still sample it on every trial, including the ones that ignore
-  it. This wastes some trials. It is not worth fighting unless the space is large enough that the
-  waste dominates — in which case look at Ray Tune's conditional search-space support before
-  reaching for a workaround.
+- **A conditional axis is suggested only where it is read.** `n_experts` only matters when
+  `mechanism == "moe"`, so it sits under that `if`: a trial with another mechanism never samples
+  it, and the trials frame of §9.6 leaves it empty there. An axis that is suggested on every
+  trial but read on some spends trials on a value nothing used.
 
-## 9.5 The trainable function
+## 9.5 The objective function
 
-A Ray trial runs in its **own process**. Nothing from your notebook's memory is visible inside
-it — the trainable function must build everything itself, from the cache load down to the
-optimizer.
+Optuna calls one function per trial: it takes the `trial`, builds and trains a model for the
+configuration that trial suggests, and returns the score. Build everything inside it, from the
+cache load down to the optimizer, so that no trial inherits state from the one before.
 
-The block uses the `param_space` from §9.4. `TRAIN_CACHE` and `TEST_CACHE` stand for the two cache
-directories you built (one per split); each item holds `(chunks, dim)` vectors, which is why the
-pipeline starts with an aggregator, which reads the mask of the `Padded` batch `DynamicPadding`
-returns. A cache with one vector per item drops `MaskedMeanAggregator()` and passes
-`padder=torch.stack`.
+The block uses `space`, `MAX_EPOCHS` and `BASELINE` from §9.3 and §9.4. `TRAIN_CACHE` and
+`TEST_CACHE` stand for the two cache directories you built (one per split); each item holds
+`(chunks, dim)` vectors, which is why the pipeline starts with an aggregator, which reads the
+mask of the `Padded` batch `DynamicPadding` returns. A cache with one vector per item drops
+`MaskedMeanAggregator()` and passes `padder=torch.stack`.
 
-The trainable function can use `Trainer` directly rather than hand-rolling the loop: `log_dir` is
+The objective can use `Trainer` directly rather than hand-rolling the loop: `log_dir` is
 computed but never created on disk unless something actually writes to it, and `progress=False`
 drops the `tqdm` bars, which is what makes constructing dozens of `Trainer`s in a row — one per
 trial — cheap:
 
 ```python
+import time
 from pathlib import Path
 
+import optuna
 import torch
-from ray import tune
-from ray.tune.search.hyperopt import HyperOptSearch
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -166,7 +169,8 @@ MECHANISMS = {
 }
 
 
-def trainable(config: dict) -> None:
+def objective(trial: optuna.Trial) -> float:
+    config = space(trial)
     train = VectorCache.load(TRAIN_CACHE)
     test = VectorCache.load(TEST_CACHE)
     dim, n_classes = train.dim, train.num_classes
@@ -176,6 +180,7 @@ def trainable(config: dict) -> None:
     tr = DataLoader(train.dataset.map(oh), batch_size=64, shuffle=True, collate_fn=col)
     te = DataLoader(test.dataset.map(oh), batch_size=64, shuffle=False, collate_fn=col)
 
+    torch.manual_seed(trial.number)  # a trial that repeats a configuration gets another seed
     mechanism = MECHANISMS[config["mechanism"]](dim, config)
     model = Serial([
         MaskedMeanAggregator(),
@@ -183,12 +188,11 @@ def trainable(config: dict) -> None:
         NeuralNet([dim, config["hidden"]], n_classes),
     ])
 
-    torch.manual_seed(0)
     settings = TrainerSettings(
         epochs=config["epochs"],  # a ceiling -- early stopping below decides the real length
         metrics=[Accuracy()],
         optimizer_kwargs={"lr": config["lr"]},
-        logdir=Path("ray_results/trials").absolute(),  # never created unless save=True fires
+        logdir=Path("artefacts/trials").absolute(),  # never created unless save=True fires
         train_steps=len(tr),
         valid_steps=len(te),
         scheduler_kwargs={"factor": 0.5, "patience": 5},
@@ -202,27 +206,37 @@ def trainable(config: dict) -> None:
         traindataloader=tr,
         validdataloader=te,
         scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau,
-        progress=False,  # ray's own status table already shows progress across trials
+        progress=False,  # optuna logs one line per finished trial
     )
+    start = time.perf_counter()
     result = trainer.loop()
-    tune.report({"accuracy": result.metric_dict["Accuracy"]})
+    trial.set_user_attr("train_seconds", time.perf_counter() - start)
+    trial.set_user_attr("n_params", sum(p.numel() for p in model.parameters()))
+    trial.set_user_attr("stopped_epoch", result.stopped_epoch)
+    return result.metric_dict["Accuracy"]
 
 
-tuner = tune.Tuner(
-    trainable,
-    param_space=param_space,
-    tune_config=tune.TuneConfig(
-        metric="accuracy", mode="max", search_alg=HyperOptSearch(), num_samples=24,
-    ),
-    run_config=tune.RunConfig(storage_path=Path("ray_results").resolve(), name="mechanism_search"),
+study = optuna.create_study(
+    study_name="mechanism-search",
+    storage="sqlite:///artefacts/search.db",
+    direction="maximize",
+    sampler=optuna.samplers.TPESampler(seed=0),
+    load_if_exists=True,
 )
-results = tuner.fit()
+if not study.trials:
+    study.enqueue_trial(BASELINE, user_attrs={"role": "baseline"})
+study.optimize(objective, n_trials=24)
 ```
+
+`enqueue_trial` puts the baseline at the front of the queue: the first trial runs `BASELINE`
+instead of a configuration the sampler picks, and carries the role `baseline`. After it, the
+sampler (TPE, Optuna's default) picks each next configuration from what the finished trials
+scored.
 
 `result` is the trial's best epoch by validation loss, not its last one: `loop()` ends on that
 epoch's weights and reports its metrics, and `result.stopped_epoch` says where the trial stopped.
 
-Worth knowing: this `EarlyStopping` tracks *validation loss*, not the metric you report to ray
+Worth knowing: this `EarlyStopping` tracks *validation loss*, not the metric you return to Optuna
 (`accuracy` here). For a classification head with `CrossEntropyLoss` the two move together
 closely enough that this rarely changes which trial wins. Where your task's loss and headline
 metric can diverge, stop on the metric itself:
@@ -244,10 +258,20 @@ artefact. [`docs/06-training.md §6.4`](06-training.md#64-trainersettings-worth-
 the same pattern: early-stop patience must exceed the scheduler's patience, or you stop before a
 reduced learning rate gets a chance to help.
 
-Need per-epoch reporting instead — for an ASHA-style scheduler that prunes trials on intermediate
-values, rather than reading `epochs` off the whole trial's end? Pass a `reporters=[...]` callable
-straight into the `Trainer(...)` call above; see
-[§10.2](10-reporters.md#102-ray-tune).
+Want to stop a trial that is clearly losing before it reaches its last epoch? Create the study
+with a pruner (`pruner=optuna.pruners.MedianPruner()`) and report every epoch from a reporter
+passed into the `Trainer(...)` call above:
+
+```python
+def to_optuna(epoch, train_loss, test_loss, metric_dict):
+    trial.report(metric_dict["Accuracy"], step=epoch)
+    if trial.should_prune():
+        raise optuna.TrialPruned()
+
+trainer = Trainer(..., reporters=[to_optuna])
+```
+
+The other reporters are in the [reporters cookbook](10-reporters.md).
 
 ## 9.6 Reading a search one axis at a time
 
@@ -255,91 +279,90 @@ The temptation is to read off the winning row and stop. Resist it — a single t
 you *why* it won. Instead, look at how the metric varies along each axis separately:
 
 ```python
-df = results.get_dataframe()
+df = study.trials_dataframe()
 for axis in ("mechanism", "hidden", "lr"):
     print(f"\n{axis}")
-    print(df.groupby(f"config/{axis}")["accuracy"].agg(["count", "min", "mean", "max"]))
+    print(df.groupby(f"params_{axis}")["value"].agg(["count", "min", "mean", "max"]))
 ```
 
 An axis whose groups overlap heavily did not matter for this task — say so, rather than reporting
 its "best" value as if it were meaningful. An axis that cleanly separates groups is the actual
-finding; a parallel-coordinates plot (`ray.tune`'s own reporting, or `plotly.parallel_coordinates`
-on the dataframe) shows all axes at once and makes this easy to see in one picture.
+finding. `optuna.visualization.plot_parallel_coordinate(study)` shows all axes at once,
+`plot_slice(study)` one panel per axis, and
+`optuna-dashboard sqlite:///artefacts/search.db` serves both in the browser while the search
+still runs.
 
-## 9.7 Turning a difference into a claim
+## 9.7 Reading a difference
 
-A number that beats the baseline mean is not yet a result. Compare it against the trained
-baseline's own seed spread (§9.3) — and against the no-training floor from §9.2, which tells you
-whether there was ever any real signal to find:
-
-```python
-best = df.loc[df["accuracy"].idxmax()]
-diff = best["accuracy"] - baseline.mean()
-print(f"difference vs baseline mean : {diff:+.4f}")
-print(f"in units of baseline sigma  : {diff / baseline.std():+.1f}")
-print(f"floor (no training)         : {cosine_floor:.4f}")
-```
-
-A difference smaller than one baseline sigma is noise until proven otherwise — rerun the winning
-config over several seeds and report a mean and spread of its own before writing anything down
-as a conclusion. Also weigh the cost: a mechanism that wins by a fraction of a point but adds
-several times the parameters (`sum(p.numel() for p in model.parameters())`) is not obviously
-worth adopting, even if the win is real.
-
-## 9.8 Logging discipline: from the driver, one run per trial
-
-Each Ray trial is its own OS process. If your metric-logging backend uses a local sqlite file
-(mlflow's default), concurrent writers from parallel trials will corrupt or block each other. Do
-not log from inside `trainable`. Log from the driver, after `tuner.fit()` returns: one run per
-trial, with its config as params, so the search can be filtered and drawn (a parallel-coordinates
-plot needs every choice as a param and every outcome as a metric). The baseline and the rerun of
-the winner are runs of their own:
+Read the best trial against the baseline in points, against the no-training floor from §9.2
+(which tells you whether there was any signal to find), and against what it costs:
 
 ```python
-import mlflow
-
-mlflow.set_tracking_uri(f"sqlite:///{MLRUNS_PATH}")
-mlflow.set_experiment("architecture-search")
-
-with mlflow.start_run(run_name="baseline"):
-    mlflow.set_tag("role", "baseline")
-    mlflow.log_metric("no_training_floor", cosine_floor)
-    mlflow.log_metric("accuracy", baseline.mean())
-    mlflow.log_metric("accuracy_std", baseline.std())
-
-for i, row in df.iterrows():
-    with mlflow.start_run(run_name=f"trial_{i}"):
-        mlflow.set_tag("role", "trial")
-        mlflow.log_params({k.removeprefix("config/"): v for k, v in row.items() if k.startswith("config/")})
-        mlflow.log_metric("accuracy", float(row["accuracy"]))
-        mlflow.log_metric("train_seconds", float(row["time_total_s"]))
+baseline = next(t for t in study.trials if t.user_attrs.get("role") == "baseline")
+best = study.best_trial
+print(f"baseline            : {baseline.value:.4f}")
+print(f"best trial          : {best.value:.4f} ({best.value - baseline.value:+.4f})")
+print(f"floor (no training) : {cosine_floor:.4f}")
+for name in ("n_params", "train_seconds"):
+    print(f"{name:<20}: {baseline.user_attrs[name]:.0f} -> {best.user_attrs[name]:.0f}")
 ```
 
-One writer, one process: the driver. `mlflow` is not a `vectormesh` dependency —
-this is a plain script-level call, same as every other backend in the
-[reporters cookbook](10-reporters.md).
+The best of twenty-four trials is partly a lucky draw: the highest of many numbers sits a little
+above what that configuration scores on another seed. How much that matters depends on the
+difference. Three points over the baseline with every `moe` trial above every `plain` one is a
+finding as it stands. A few tenths of a point is the size two runs of one configuration differ
+by; there the honest reading is "about the same", and the cheaper model wins.
 
-## 9.9 A `uv run` gotcha worth knowing
-
-If you launch the notebook or script with `uv run`, Ray propagates that runtime environment to
-every worker process it spawns — and each worker then expects a `pyproject.toml` in *its own*
-working directory, which usually is not where you started. Turn this off before importing `ray`:
+Running the winner again follows the rule of §9.3: when a run takes seconds, do it; when it
+takes minutes, do it only if a decision hangs on it and you choose to spend the time. The same
+configuration goes back into the queue and gets another seed, because the seed is the trial
+number:
 
 ```python
-import os
-os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
-import ray  # noqa: E402
+for _ in range(2):
+    study.enqueue_trial(best.params, user_attrs={"role": "rerun"})
+study.optimize(objective, n_trials=2)
 ```
+
+Report what you ran: one number where you ran once, the mean ± the standard deviation where
+you repeated. Also weigh the cost: a mechanism that wins by a fraction of a point but adds
+several times the parameters is not obviously worth adopting, even if the win is real.
+
+## 9.8 Logging: the study is the log
+
+The `storage` of the study is a sqlite file that holds every trial: its parameters, its score,
+its state, and whatever `set_user_attr` added (the role, the seconds, the parameter count). There
+is nothing to log beside it. A question you think of later is answered from
+`study.trials_dataframe()`, as long as the trial logged what the question needs — so log more
+than the objective.
+
+The study is written by the one process that runs `study.optimize`. Several processes that write
+to one sqlite file at once block or corrupt it; a search over several machines needs a database
+server as its storage (a PostgreSQL or MySQL URL in place of the sqlite one).
+`optuna-dashboard sqlite:///artefacts/search.db` only reads, so it runs beside the search.
+
+`optuna` is not a `vectormesh` dependency — this is a plain script-level call, same as every
+backend in the [reporters cookbook](10-reporters.md).
+
+## 9.9 Stopping and going on
+
+A budget in minutes is often easier to keep than a number of trials: `study.optimize(objective,
+timeout=20 * 60)` stops after the trial that is running when twenty minutes are up. Ctrl-C stops
+by hand. Either way every finished trial is in the storage, and because the study was created
+with `load_if_exists=True`, running the script again goes on where it stopped: the sampler reads
+the trials that are there, and the baseline is not queued a second time.
+
+Changing the space under a study that already holds trials mixes two questions in one table.
+A new space gets a new `study_name`.
 
 ## 9.10 Where to see this worked end-to-end
 
 This chapter is deliberately independent of any one dataset or notebook, so it stays correct while
 courses around it change. For a worked, currently-maintained walkthrough against real caches and
-real search spaces, see `notebooks/1_pytorch_intro/04_search.ipynb` and
-`notebooks/2_timeseries/06_search.ipynb` in
-[MADS-MachineLearning-course](https://github.com/raoulg/MADS-MachineLearning-course) — that
-repo is under active refactoring, so if a path there has moved, search it for `ray.tune` or
-`HyperOptSearch` rather than trusting the exact filename.
+real search spaces, see `notebooks/1_representation_and_head/04_search.ipynb` and
+`notebooks/3_scaling_and_search/03_search_on_a_budget.ipynb` in
+[MADS-MachineLearning-course](https://github.com/raoulg/MADS-MachineLearning-course) — if a path
+there has moved, search the repository for `optuna`.
 
 ---
 

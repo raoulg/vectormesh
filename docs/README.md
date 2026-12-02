@@ -28,7 +28,7 @@ afternoon.
 | 6 | [Training](06-training.md) | Metrics, loss choice, `vectormesh.training.Trainer` wiring, the batch scripts |
 | 7 | [API reference](07-api-reference.md) | Compact signature tables for everything exported |
 | 8 | [Teaching path](08-teaching-path.md) | Notebook-by-notebook course map, the questions each one is meant to provoke |
-| 9 | [Architecture search](09-architecture-search.md) | Searching architectures with Ray Tune instead of guessing them: baselines, search spaces, reading results |
+| 9 | [Architecture search](09-architecture-search.md) | Searching architectures with Optuna instead of guessing them: baselines, search spaces, reading results |
 | 10 | [Reporters cookbook](10-reporters.md) | mlflow/ray/TensorBoard/webhook adapters for `Trainer`'s `Reporter` hook — none of them a vectormesh dependency |
 
 If you are **starting out**: read [Core concepts](01-core-concepts.md), then run

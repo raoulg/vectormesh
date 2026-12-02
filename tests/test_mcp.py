@@ -305,20 +305,39 @@ def test_every_chapter_in_the_reading_order_loads():
         assert mcp_script._read_doc(chapter.file).strip()
 
 
-def test_budget_reserves_baseline_and_rerun():
-    # 10 minutes of 30 s runs is 20 rounds; 3 seeds twice, one at a time, reserve 6.
+def test_budget_reserves_the_baseline_once_by_default():
+    # 10 minutes of 30 s runs is 20 rounds; the baseline takes one.
     b = mcp_script.search_budget(30, 10)
     assert (b.total_rounds, b.reserved_rounds, b.search_rounds, b.trials) == (
         20,
-        6,
-        14,
-        14,
+        1,
+        19,
+        19,
     )
 
 
+def test_budget_reserves_the_repeats_that_were_chosen():
+    # 3 repeats: the baseline three times, and the winner twice more after its trial.
+    b = mcp_script.search_budget(30, 10, repeats=3)
+    assert (b.reserved_rounds, b.trials) == (5, 15)
+
+
+def test_budget_says_what_repeating_costs_and_when_it_is_cheap():
+    cheap = call("vectormesh_search_budget", seconds_per_trial=30, budget_minutes=10)
+    assert "would leave 15 trial(s)" in cheap
+    assert "that is cheap" in cheap
+    dear = call("vectormesh_search_budget", seconds_per_trial=120, budget_minutes=60)
+    assert "it is an investment: once is the default" in dear
+    chosen = call(
+        "vectormesh_search_budget", seconds_per_trial=120, budget_minutes=60, repeats=3
+    )
+    assert "Run once, the baseline leaves 29 trial(s)" in chosen
+    assert "keep them only if the student chose them" in chosen
+
+
 def test_budget_with_parallel_trials():
-    # 60 minutes of 60 s runs is 60 rounds of 4; 3 seeds fit in one round, twice.
-    b = mcp_script.search_budget(60, 60, parallel_trials=4, seeds_for_rerun=3)
+    # 60 minutes of 60 s runs is 60 rounds of 4; the repeats fit in one round, twice.
+    b = mcp_script.search_budget(60, 60, parallel_trials=4, repeats=3)
     assert (b.total_rounds, b.reserved_rounds, b.search_rounds, b.trials) == (
         60,
         2,
@@ -328,14 +347,14 @@ def test_budget_with_parallel_trials():
 
 
 def test_budget_too_small_leaves_no_trials():
-    b = mcp_script.search_budget(120, 10, seeds_for_rerun=5)
+    b = mcp_script.search_budget(120, 10, repeats=5)
     assert b.trials == 0
-    assert b.min_budget_minutes == pytest.approx(22.0)
+    assert b.min_budget_minutes == pytest.approx(20.0)
     assert "does not leave room" in call(
         "vectormesh_search_budget",
         seconds_per_trial=120,
         budget_minutes=10,
-        seeds_for_rerun=5,
+        repeats=5,
     )
 
 
@@ -348,24 +367,52 @@ def test_budget_refuses_impossible_input():
 
 def test_budget_tool_states_the_trade_as_a_question():
     text = call("vectormesh_search_budget", seconds_per_trial=30, budget_minutes=10)
-    assert "**14 trial(s)**" in text
-    # Half as long: 40 rounds - 6 = 34 trials; twice as long: 10 rounds - 6 = 4 trials.
-    assert "give 34 trials" in text
-    assert "give 4 trials" in text
+    assert "**19 trial(s)**" in text
+    # Half as long: 40 rounds - 1 = 39 trials; twice as long: 10 rounds - 1 = 9 trials.
+    assert "give 39 trials" in text
+    assert "give 9 trials" in text
     assert text.rstrip().endswith("?")
 
 
-def test_stage_7_and_8_agree_on_logging():
+def test_stage_7_and_the_search_method_speak_of_the_study_as_the_log():
     logging = _row("search_practices", "logging", 4)
-    assert "one logged run per trial" in logging.names
-    assert "mlflow" not in logging.names
+    assert "storage of the study" in logging.names
     views = _row("results", "views", 4)
     assert "§10.1" not in views.question
-    assert "final runs" in views.names
-    assert (
-        "one mlflow run per trial"
-        in call("vectormesh_search_method", params={}).lower()
+    assert "the study is the log" in call("vectormesh_search_method", params={}).lower()
+
+
+def test_no_search_text_names_ray_mlflow_or_sigma():
+    texts = [call("vectormesh_search_method", params={}), mcp_script.search_prompt()]
+    texts += [checklist(stage=s.value, lesson=7) for s in mcp_script.STAGE_ORDER]
+    for text in texts:
+        for word in ("ray", "tune.", "mlflow", "sigma"):
+            assert word not in text.lower(), word
+
+
+def test_repeating_a_run_is_a_choice_in_stage_7():
+    assert "Once is the default" in _row("search_practices", "trained_baseline", 3).why
+    assert "not as a habit" in _row("search_practices", "rerun", 3).why
+    assert "cheaper model wins" in _row("search_practices", "claim", 3).why
+
+
+def test_search_method_links_to_headings_of_the_chapter():
+    doc = (
+        Path(mcp_script.__file__).parent / "docs/09-architecture-search.md"
+    ).read_text(encoding="utf-8")
+    anchors = {
+        re.sub(r"[^a-z0-9 -]", "", line[3:].lower()).replace(" ", "-")
+        for line in doc.splitlines()
+        if line.startswith("## ")
+    }
+    linked = set(
+        re.findall(
+            r"09-architecture-search\.md#([a-z0-9-]+)",
+            call("vectormesh_search_method", params={}),
+        )
     )
+    assert len(linked) == 8
+    assert linked <= anchors
 
 
 def test_width_row_speaks_of_the_hidden_width():
@@ -452,21 +499,23 @@ def test_a_later_recording_reminds_to_note_it_in_the_home():
 
 
 def test_budget_says_when_the_long_option_does_not_fit():
-    # 10 minutes of 60 s runs: 10 rounds, 6 reserved, 4 trials. Twice as long: 5 rounds < 6.
-    text = call("vectormesh_search_budget", seconds_per_trial=60, budget_minutes=10)
+    # 10 minutes of 60 s runs, 3 repeats: 10 rounds, 5 reserved. Twice as long: 5 rounds.
+    text = call(
+        "vectormesh_search_budget", seconds_per_trial=60, budget_minutes=10, repeats=3
+    )
     assert "give 0 trials" not in text
     assert "do not fit" in text
 
 
-def test_budget_too_small_says_what_the_baseline_and_rerun_take():
+def test_budget_too_small_says_what_the_baseline_and_repeats_take():
     text = call(
         "vectormesh_search_budget",
         seconds_per_trial=120,
         budget_minutes=10,
-        seeds_for_rerun=5,
+        repeats=5,
     )
-    # 5 seeds twice, one at a time, at 2 minutes a run: 20 minutes.
-    assert "those two alone take 20.0 minutes" in text
+    # 5 baseline runs and 4 more of the winner, at 2 minutes a run: 18 minutes.
+    assert "those alone take 18.0 minutes" in text
 
 
 def _remote(monkeypatch, fetch: Any) -> None:

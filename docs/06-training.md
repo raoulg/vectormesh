@@ -69,7 +69,7 @@ result = trainer.loop()  # TrainResult(epoch, train_loss, test_loss, metric_dict
 availability. For a head this small, `cpu` is often competitive — the data is already vectors.
 
 `trainer.loop()` returns a `TrainResult` with the `epoch`, `train_loss`, `test_loss` and
-`metric_dict` of the model that `trainer.model` holds afterwards, which is what lets a ray trial
+`metric_dict` of the model that `trainer.model` holds afterwards, which is what lets the objective of a search
 call `Trainer` directly and read its result off the return value; see
 [§9](09-architecture-search.md). Without early stopping that is the last epoch. With early
 stopping it is the best epoch by the quantity early stopping monitors — the validation loss, or a

@@ -13,7 +13,7 @@ that coaches a student material for two activities —
   as eight stages of questions (problem -> tensors -> pretrained models -> context ->
   architecture -> search space -> search practices -> results), offering only the architectures
   of the student's lesson or earlier;
-- **searching** an architecture once there is more than one plausible design and no principled
+- **searching** an architecture with Optuna once there is more than one plausible design and no principled
   way to pick between them by inspection.
 
 The stages are a map, not a gate. `vectormesh_design_checklist` returns one stage's questions
@@ -388,8 +388,8 @@ async def vectormesh_search(params: SearchInput) -> str:
     """Search every chapter for keyword(s) and return the best matches.
 
     Ranking is simple term-frequency: chapters are scored by how many times the query terms
-    appear. Good for "where do the docs talk about X?" — e.g. "masked mean", "beartype", "ray
-    tune", "chunk alignment".
+    appear. Good for "where do the docs talk about X?" — e.g. "masked mean", "beartype",
+    "optuna", "chunk alignment".
 
     Args:
         params (SearchInput):
@@ -491,7 +491,7 @@ LESSONS: dict[int, dict[str, tuple[str, ...]]] = {
         ),
         "ideas": (
             "linear and MLP heads on frozen pretrained image encoders (caches)",
-            "a search over a space, with every run logged",
+            "a search with Optuna, with every trial stored",
         ),
     },
     2: {
@@ -622,8 +622,8 @@ STAGE_INTRO: dict[DesignStage, str] = {
         "around."
     ),
     DesignStage.search_practices: (
-        "Before any result from that search gets trusted, a few habits separate a real finding "
-        f"from a rounding error. Full detail: {_search_ch()}."
+        "A few habits decide how far a search result can be trusted: a floor, a baseline, a "
+        f"stopping rule, and knowing what a repeat costs. Full detail: {_search_ch()}."
     ),
     DesignStage.results: (
         "A search is finished when someone else can read it: the runs answer the hypothesis, "
@@ -1001,18 +1001,18 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
             "conditional_axes",
             f"For each axis: is it independent, or conditional on another axis's value? "
             f"({_search_ch()} §9.4)",
-            "Conditional axes (e.g. the hidden width only matters if the head has a hidden "
-            "layer at all) get wastefully sampled by most search algorithms — name them so the "
-            "waste isn't a surprise later.",
+            "A conditional axis (e.g. the hidden width only matters if the head has a hidden "
+            "layer at all) is suggested only where it is read; suggested on every trial, it "
+            "spends trials on a value nothing used.",
             "which axes are conditional on which",
         ),
         Row(
             "conditional_axes",
             f"For each axis: is it independent, or conditional on another axis's value? "
             f"({_search_ch()} §9.4)",
-            "Conditional axes (e.g. `n_experts` only matters if `mechanism == 'moe'`) get "
-            "wastefully sampled by most search algorithms — name them so the waste isn't a "
-            "surprise later.",
+            "A conditional axis (e.g. `n_experts` only matters if `mechanism == 'moe'`) is "
+            "suggested only where it is read; suggested on every trial, it spends trials on a "
+            "value nothing used.",
             "which axes are conditional on which",
             since=3,
         ),
@@ -1036,7 +1036,7 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
             "What is the budget (ten minutes, an hour), and how many trials fit in it? "
             "(`vectormesh_search_budget` does the arithmetic)",
             "Sets the number of trials honestly instead of picking a round number that sounds fine, "
-            "after reserving the baseline and the winner's rerun.",
+            "after reserving the baseline, and repeats only where they were chosen.",
             "the budget, seconds per trial, and the trial count that follows",
         ),
         Row(
@@ -1065,9 +1065,12 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
         ),
         Row(
             "trained_baseline",
-            f"What's your TRAINED baseline, and over how many seeds? ({_search_ch()} §9.3)",
-            "This is the number every later search result gets measured against.",
-            "mean +/- std over at least 3 seeds",
+            f"What's your TRAINED baseline, and is it run once or repeated? ({_search_ch()} §9.3)",
+            "This is the number every later search result gets read against. Once is the "
+            "default. A run of seconds can be repeated to see how far two runs land apart; a "
+            "run of two minutes or more is repeated only when that adds something the student "
+            "needs and they choose to spend the time.",
+            "the baseline score, and how often it was run",
         ),
         Row(
             "stopping",
@@ -1079,25 +1082,28 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
         ),
         Row(
             "rerun",
-            f"How many seeds is the winner rerun over? ({_search_ch()} §9.7)",
-            "The best single trial is partly luck; its rerun over seeds is the result.",
-            "the number of seeds",
+            f"Is the winner run again, and what does that cost? ({_search_ch()} §9.7)",
+            "The best of many trials is partly a lucky draw. With runs of seconds, running it "
+            "again costs nothing. With runs of minutes it is an investment: worth it when a "
+            "decision hangs on a small difference, not as a habit.",
+            "run again or not, and what made it worth the time or not",
         ),
         Row(
             "claim",
-            f"How will a search result become a CLAIM, not just a number? ({_search_ch()} §9.7)",
-            "Effect size in units of the trained baseline's own sigma, compared against the "
-            "no-training floor for context — not the raw difference.",
-            "the formula that will be applied",
+            f"How will you read the winner against the baseline? ({_search_ch()} §9.7)",
+            "In points over the baseline, beside the no-training floor and what the winner "
+            "costs. A few tenths of a point is what two runs of one configuration differ by; "
+            "a difference that size reads as about the same, and the cheaper model wins.",
+            "the difference in points, the cost beside it, and what size would be worth it",
         ),
         Row(
             "logging",
             f"Where and when will you log? ({_search_ch()} §9.8)",
-            "Trials that run in processes of their own and each write to one shared sqlite store "
-            "corrupt or block it. A course's own study script already logs; then name what it "
-            "logs.",
-            "one logged run per trial (role `trial`), plus the `baseline` and `final` runs, "
-            "written by the process that drives the search",
+            "The study's storage holds every trial; a question asked later is answered from it "
+            "only if the trial logged what the question needs. Several processes writing to "
+            "one sqlite file block or corrupt it.",
+            "the storage of the study, what every trial logs beside the objective, and the "
+            "baseline as a trial with its role",
         ),
     ],
     DesignStage.results: [
@@ -1106,8 +1112,8 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
             "Which views of the runs will you read?",
             "Each view answers a different question; reading only the best row lets a lucky "
             "trial pass for a result.",
-            "a run table filtered on the final runs, parameters against the score over all "
-            "trials, and per-epoch curves of chosen trials",
+            "the winner beside the baseline, parameters against the score over all trials, "
+            "and per-epoch curves of chosen trials",
         ),
         Row(
             "comparison",
@@ -1136,7 +1142,7 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
             "was explored?",
             "Untagged runs from several students cannot be told apart, nor a baseline from a "
             "trial.",
-            "the run names and tags (who, and which role: baseline, trial, final)",
+            "the study's name and the roles (who, and which run is the baseline)",
         ),
     ],
 }
@@ -1524,20 +1530,23 @@ async def vectormesh_design_checklist(params: DesignChecklistInput) -> str:
 # --------------------------------------------------------------------------- #
 
 
+# From this many seconds a run, repeating it is an investment the student chooses.
+EXPENSIVE_RUN_SECONDS = 120
+
+
 @dataclass(frozen=True)
 class SearchBudget:
     """How a time budget divides into rounds of parallel runs.
 
     One round runs up to `parallel_trials` runs side by side and takes `seconds_per_trial`.
-    The baseline over seeds and the winner's rerun over seeds each take whole rounds; the
-    search gets the rounds that are left.
+    The baseline and any repeats take whole rounds; the search gets the rounds that are left.
     """
 
     total_rounds: int
     reserved_rounds: int
     search_rounds: int
     trials: int
-    # What the baseline and the winner's rerun alone take.
+    # What the baseline and the repeats alone take.
     reserved_minutes: float
     # The smallest budget that leaves room for one search round.
     min_budget_minutes: float
@@ -1547,16 +1556,21 @@ def search_budget(
     seconds_per_trial: float,
     budget_minutes: float,
     parallel_trials: int = 1,
-    seeds_for_rerun: int = 3,
+    repeats: int = 1,
 ) -> SearchBudget:
-    """Divide a budget into the baseline over seeds, the search, and the winner's rerun."""
+    """Divide a budget into the baseline, the search, and the repeats that were chosen.
+
+    `repeats` is how often the baseline and the winner are each run in all. The winner's
+    first run is a trial of the search, so `repeats - 1` runs are reserved for it.
+    """
     if seconds_per_trial <= 0 or budget_minutes <= 0:
         raise ValueError("seconds_per_trial and budget_minutes must be positive")
-    if parallel_trials < 1 or seeds_for_rerun < 1:
-        raise ValueError("parallel_trials and seeds_for_rerun must be at least 1")
+    if parallel_trials < 1 or repeats < 1:
+        raise ValueError("parallel_trials and repeats must be at least 1")
     total_rounds = math.floor(budget_minutes * 60 / seconds_per_trial)
-    rounds_per_seed_set = math.ceil(seeds_for_rerun / parallel_trials)
-    reserved_rounds = 2 * rounds_per_seed_set
+    reserved_rounds = math.ceil(repeats / parallel_trials) + math.ceil(
+        (repeats - 1) / parallel_trials
+    )
     search_rounds = max(0, total_rounds - reserved_rounds)
     return SearchBudget(
         total_rounds=total_rounds,
@@ -1566,6 +1580,48 @@ def search_budget(
         reserved_minutes=reserved_rounds * seconds_per_trial / 60,
         min_budget_minutes=(reserved_rounds + 1) * seconds_per_trial / 60,
     )
+
+
+def _reserved_line(repeats: int, rounds: int) -> str:
+    if repeats == 1:
+        return f"- Reserved: {rounds} round — the baseline, run once before the search."
+    return (
+        f"- Reserved: {rounds} round(s) — the baseline run {repeats} times before the "
+        f"search, and the winner run {repeats - 1} more time(s) after it."
+    )
+
+
+def _repeat_note(
+    seconds_per_trial: float, budget_minutes: float, parallel_trials: int, repeats: int
+) -> str:
+    """What repeating costs or would cost, and whether a run is cheap enough to repeat freely."""
+    cheap = seconds_per_trial < EXPENSIVE_RUN_SECONDS
+    if repeats == 1:
+        thrice = search_budget(seconds_per_trial, budget_minutes, parallel_trials, 3)
+        cost = (
+            "**Repeating is a choice.** Running the baseline and the winner three times each "
+            f"would leave {thrice.trials} trial(s) for the search. "
+        )
+        advice = (
+            f"At {seconds_per_trial:g} s a run that is cheap: do it if the student wants to see "
+            "how far two runs land apart."
+            if cheap
+            else f"At {seconds_per_trial:g} s a run it is an investment: once is the default, and "
+            "a repeat is for the student to choose when a decision hangs on a small difference."
+        )
+        return cost + advice
+    once = search_budget(seconds_per_trial, budget_minutes, parallel_trials, 1)
+    cost = (
+        f"**The repeats cost trials.** Run once, the baseline leaves {once.trials} trial(s) "
+        "for the search. "
+    )
+    advice = (
+        f"At {seconds_per_trial:g} s a run the repeats are cheap."
+        if cheap
+        else f"At {seconds_per_trial:g} s a run they are an investment: keep them only if the "
+        "student chose them because a decision hangs on a small difference."
+    )
+    return cost + advice
 
 
 @mcp.tool(
@@ -1588,66 +1644,62 @@ async def vectormesh_search_budget(
     parallel_trials: Annotated[
         int, Field(ge=1, le=256, description="How many runs fit side by side.")
     ] = 1,
-    seeds_for_rerun: Annotated[
+    repeats: Annotated[
         int,
         Field(
             ge=1,
             le=100,
             description=(
-                "Number of seeds for the baseline and for the winner's rerun, each "
-                "(3 means 3 baseline runs and 3 rerun runs)."
+                "How often the baseline and the winner are each run in all. 1 (the default) "
+                "runs each once. More is for runs of seconds, or a choice the student made."
             ),
         ),
-    ] = 3,
+    ] = 1,
 ) -> str:
     """Return how many search trials fit in a budget, and the trade it leaves.
 
-    The baseline is run over `seeds_for_rerun` seeds before the search and the winner is
-    rerun over as many seeds after it; both are reserved first, in rounds of
-    `parallel_trials` runs, and the search gets what is left. The result ends with the trade
-    between many short trials in a wide scan and fewer long ones, as a question for the
-    student. Use it at the search_space stage of `vectormesh_design_checklist`.
+    The baseline is reserved first, in rounds of `parallel_trials` runs, and the search gets
+    what is left. By default the baseline runs once and the winner is not run again: the
+    result says what repeating both would cost in trials, and whether a run is cheap enough
+    (under two minutes) to repeat freely. It ends with the trade between many short trials in
+    a wide scan and fewer long ones, as a question for the student. Use it at the
+    search_space stage of `vectormesh_design_checklist`.
 
     Args:
         seconds_per_trial (float): wall-clock seconds one training run takes.
         budget_minutes (float): the whole budget in minutes.
         parallel_trials (int): runs that fit side by side (default 1).
-        seeds_for_rerun (int): number of seeds for the baseline and for the winner's rerun,
-            each (default 3).
+        repeats (int): how often the baseline and the winner are each run in all (default 1).
 
     Returns:
         str: Markdown with the arithmetic, the number of trials, and the trade as a question.
     """
-    b = search_budget(
-        seconds_per_trial, budget_minutes, parallel_trials, seeds_for_rerun
-    )
+    b = search_budget(seconds_per_trial, budget_minutes, parallel_trials, repeats)
     lines = [
         f"# Search budget: {budget_minutes:g} minutes",
         "",
         f"- One round: up to {parallel_trials} run(s) side by side, {seconds_per_trial:g} s.",
         f"- Rounds in the budget: {b.total_rounds}.",
-        (
-            f"- Reserved: {b.reserved_rounds} round(s) — the baseline over {seeds_for_rerun} "
-            f"seed(s) before the search, and the winner's rerun over {seeds_for_rerun} seed(s) "
-            "after it."
-        ),
+        _reserved_line(repeats, b.reserved_rounds),
         f"- Left for the search: {b.search_rounds} round(s), so **{b.trials} trial(s)**.",
+        "",
+        _repeat_note(seconds_per_trial, budget_minutes, parallel_trials, repeats),
         "",
     ]
     if b.trials == 0:
         lines.append(
-            "This budget does not leave room for a search after the baseline and the rerun: "
-            f"those two alone take {b.reserved_minutes:.1f} minutes. The smallest budget with "
+            "This budget does not leave room for a search after the baseline and the repeats: "
+            f"those alone take {b.reserved_minutes:.1f} minutes. The smallest budget with "
             f"room for one search round is {b.min_budget_minutes:.1f} minutes; or shorten a "
             "run, or run more in parallel."
         )
         return "\n".join(lines)
 
     short = search_budget(
-        seconds_per_trial / 2, budget_minutes, parallel_trials, seeds_for_rerun
+        seconds_per_trial / 2, budget_minutes, parallel_trials, repeats
     )
     long = search_budget(
-        seconds_per_trial * 2, budget_minutes, parallel_trials, seeds_for_rerun
+        seconds_per_trial * 2, budget_minutes, parallel_trials, repeats
     )
     if long.trials:
         long_option = (
@@ -1657,7 +1709,7 @@ async def vectormesh_search_budget(
     else:
         long_option = (
             f"runs twice as long ({seconds_per_trial * 2:g} s) do not fit: the baseline and "
-            f"the rerun alone would take {long.reserved_minutes:.1f} of the "
+            f"the repeats alone would take {long.reserved_minutes:.1f} of the "
             f"{budget_minutes:g} minutes, leaving no room for a search"
         )
     lines += [
@@ -1695,7 +1747,7 @@ class SearchMethodInput(BaseModel):
 @mcp.tool(
     name="vectormesh_search_method",
     annotations={
-        "title": "Get the method for an architecture search",
+        "title": "Get the method for an architecture search with Optuna",
         "readOnlyHint": True,
         "destructiveHint": False,
         "idempotentHint": True,
@@ -1703,17 +1755,16 @@ class SearchMethodInput(BaseModel):
     },
 )
 async def vectormesh_search_method(params: SearchMethodInput) -> str:
-    """Return the method for an architecture search over VectorMesh components.
+    """Return the method for an architecture search with Optuna over VectorMesh components.
 
     Call this when there is more than one plausible design with no principled way to pick
-    between them by inspection. Steps 1, 2, 5 and 6 hold for any search library; steps 3, 4, 7
-    and 8 are written for Ray Tune, the library of the chapter's template. A course that runs
-    its searches through a study script of its own follows that script for those steps. This
-    returns the *order of operations*
-    and links to the full chapter, which has a runnable `trainable()` template built from this
-    library's own gating components; fetch it with `vectormesh_get_concept('09')` when ready to
-    write code. Below lesson 3 (or while the student's lesson is unknown) the result says the
-    template's gating ladder is lesson 3 material and the same steps apply to a plain head.
+    between them by inspection. This returns the *order of operations* and links to the full
+    chapter, which has a runnable `objective(trial)` template built from this library's own
+    gating components; fetch it with `vectormesh_get_concept('09')` when ready to write code.
+    A course that runs its searches through a study script of its own follows that script;
+    the steps say what it does. Below lesson 3 (or while the student's lesson is unknown) the
+    result says the template's gating ladder is lesson 3 material and the same steps apply to
+    a plain head.
 
     Args:
         params (SearchMethodInput):
@@ -1721,7 +1772,7 @@ async def vectormesh_search_method(params: SearchMethodInput) -> str:
               frame the header.
 
     Returns:
-        str: Markdown checklist, in the order the steps must happen, each linked to the section
+        str: Markdown checklist, in the order of a search, each step linked to the section
         of the architecture-search chapter it comes from.
     """
     ch = _must_find_chapter("09")
@@ -1731,11 +1782,10 @@ async def vectormesh_search_method(params: SearchMethodInput) -> str:
         f"# Searching: {params.idea}",
         "",
         (
-            "The order matters: a result read before there is a baseline is the most common way a "
-            "search stops being trustworthy. Steps 1, 2, 5 and 6 hold for any search library; "
-            "steps 3, 4, 7 and 8 are written for Ray Tune. Where a course runs its searches "
-            "through a study script of its own (which measures the baseline, runs the trials and "
-            f"logs them), that script takes the place of those steps. Full chapter: {url}"
+            "The order matters: a result read before there is a baseline has nothing to be read "
+            "against. Where a course runs its searches through a study script of its own (which "
+            "measures the baseline, runs the trials and stores them), that script does steps 2 "
+            f"to 4 and 7. Full chapter: {url}"
         ),
         "",
         (
@@ -1746,55 +1796,60 @@ async def vectormesh_search_method(params: SearchMethodInput) -> str:
         ),
         "",
         (
-            "2. **Then a trained baseline, with a seed spread.** Run the simplest plausible "
-            "pipeline over 3-5 seeds *before* writing any search space. Its `std` is the number "
-            f"every later claim gets measured against. ({url}#93-a-trained-baseline-with-a-seed-spread)"
+            "2. **Then a trained baseline: the simplest configuration of the space, as the first "
+            "trial of the study.** Once is the default. A run of seconds can be repeated to see "
+            "how far two runs land apart; a run of two minutes or more is repeated only when "
+            "that adds something the student needs and they choose to spend the time. "
+            f"({url}#93-a-trained-baseline)"
         ),
         "",
         (
-            "3. **Design the search space as one dict.** Categorical axes with `tune.choice`, "
-            "continuous ones with `tune.uniform`/`tune.loguniform`. Include any axis that could "
-            "confound the comparison you actually care about (e.g. `lr` and `hidden` alongside "
-            f"`mechanism`, if the question is about `mechanism`). ({url}#94-the-search-space)"
+            "3. **Write the search space as a function of the trial.** `trial.suggest_categorical` "
+            "for a choice, `trial.suggest_float` / `suggest_int` for a range, `log=True` where the "
+            "scale is multiplicative. Include any axis that could confound the comparison you "
+            "care about (e.g. `lr` and `hidden` alongside `mechanism`), and suggest a "
+            f"conditional axis only under the `if` that reads it. ({url}#94-the-search-space)"
         ),
         "",
         (
-            "4. **Write the trainable assuming an empty process, with an epoch CEILING plus an "
-            "adaptive stop.** A Ray trial runs in its own process — rebuild the cache load, the "
-            "pipeline, and the optimizer from scratch every call. Set `epochs` generously and let a "
+            "4. **Write the objective so that it builds everything itself, with an epoch CEILING "
+            "plus an adaptive stop.** The cache load, the pipeline and the optimizer are built "
+            "inside `objective(trial)`, which returns the score. Set `epochs` generously and let a "
             "plateau scheduler + patience-based early stop decide the real per-trial budget, so no "
-            f"config is silently under- or over-trained. ({url}#95-the-trainable-function)"
+            f"config is silently under- or over-trained. ({url}#95-the-objective-function)"
         ),
         "",
         (
-            "5. **Read the result one axis at a time**, not just the top row. Group by each axis and "
-            "check whether its groups actually separate before treating that axis's 'best' value as "
-            f"meaningful. ({url}#96-reading-a-search-one-axis-at-a-time)"
+            "5. **Read the result one axis at a time**, not just the top row. Group "
+            "`study.trials_dataframe()` by each axis and check whether its groups actually "
+            "separate before treating that axis's 'best' value as meaningful. "
+            f"({url}#96-reading-a-search-one-axis-at-a-time)"
         ),
         "",
         (
-            "6. **Turn a difference into a claim by dividing by the baseline's own sigma**, not by "
-            "comparing to zero — and sanity-check against the no-training floor from step 1. Rerun "
-            f"the winning config over several seeds before writing anything down as a conclusion. "
-            f"({url}#97-turning-a-difference-into-a-claim)"
+            "6. **Read the winner against the baseline in points**, beside the no-training floor "
+            "from step 1 and what the winner costs in parameters and seconds. A few tenths of a "
+            "point is what two runs of one configuration differ by: that reads as about the "
+            "same, and the cheaper model wins. Running the winner again is cheap with runs of "
+            "seconds and a choice for the student with runs of minutes. "
+            f"({url}#97-reading-a-difference)"
         ),
         "",
         (
-            "7. **Log from the driver, after `tuner.fit()` returns** — never from inside the "
-            "trainable: each trial is its own process, and concurrent writers corrupt a local "
-            "sqlite store (mlflow's default). One mlflow run per trial (role `trial`), plus the "
-            "`baseline` and `final` runs. "
-            f"({url}#98-logging-discipline-one-summary-per-search)"
+            "7. **The study is the log.** Give it a sqlite `storage` and let every trial "
+            "`set_user_attr` what a later question needs (seconds, parameter count, role). One "
+            "process writes to that file; `optuna-dashboard` reads beside it. "
+            f"({url}#98-logging-the-study-is-the-log)"
         ),
         "",
         (
-            "8. **If launching under `uv run`**, set `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0` before "
-            f"`import ray`, or Ray's workers will look for a `pyproject.toml` in the wrong place. "
-            f"({url}#99-a-uv-run-gotcha-worth-knowing)"
+            "8. **Give the search a budget in minutes** with `study.optimize(objective, "
+            "timeout=...)`, and create the study with `load_if_exists=True` so that running the "
+            f"script again goes on where it stopped. ({url}#99-stopping-and-going-on)"
         ),
         "",
         (
-            "Call `vectormesh_get_concept('09')` for the runnable `trainable()` template — it "
+            "Call `vectormesh_get_concept('09')` for the runnable `objective(trial)` template — it "
             "searches over this library's own `Skip -> Gate -> Highway -> MoE` ladder as the "
             "worked example, including the plateau/early-stop loop from step 4."
         ),
@@ -1870,9 +1925,9 @@ def search_prompt(idea: str = "my architecture idea") -> str:
         "Step 2: follow it with me: the no-training floor and the trained baseline come before "
         "the search, so its results have something to be read against. If my course has a "
         "study script of its own, we use that for the search.\n"
-        "Step 3: if we write a Ray Tune trainable ourselves, call "
-        "`vectormesh_get_concept('09')` for the runnable template and adapt it to my idea rather "
-        "than writing one from scratch.\n"
+        "Step 3: if we write the objective ourselves, call "
+        "`vectormesh_get_concept('09')` for the runnable Optuna template and adapt it to my "
+        "idea rather than writing one from scratch.\n"
         "Step 4: read the result with me, one axis at a time."
     )
 

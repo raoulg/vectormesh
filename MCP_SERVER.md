@@ -31,8 +31,8 @@ The server is a source for the assistant, not a gate in front of your work. The 
 | `vectormesh_get_concept` | Fetch the full markdown of one chapter. |
 | `vectormesh_search` | Keyword search across every chapter. |
 | `vectormesh_design_checklist` | Eight stages of design questions, one table per stage, opened in any order — see below. |
-| `vectormesh_search_budget` | How many search trials fit in a time budget, after the baseline and the winner's rerun. |
-| `vectormesh_search_method` | The method for an architecture search: floor, baseline, space, reading the result. |
+| `vectormesh_search_budget` | How many search trials fit in a time budget, and what repeating runs would cost. |
+| `vectormesh_search_method` | The method for an architecture search with Optuna: floor, baseline, space, reading the result. |
 
 **`vectormesh_design_checklist` is the centerpiece.** It holds the questions of a design, from
 the problem to a shared result, in eight stages. A call returns one stage's table; the stages
@@ -45,7 +45,7 @@ are a map, not a gate, and any stage opens in any order. A design from scratch s
 4. **context** — what extra signal could be added before touching architecture (other sensors, domain knowledge, regex features, a second encoder, seasonality or Fourier features for sequential data)? Does that make it multimodal, and where do the streams meet?
 5. **architecture** — the baseline first, then up in complexity: `Serial`/`Parallel`, residual, gated, the fusion point, a range for the model width. Only architectures of the student's lesson or earlier are offered; a later one is named as "comes in lesson N".
 6. **search_space** — which hyperparameters and ranges are worth searching, in what budget, and many short trials or fewer long ones?
-7. **search_practices** — how will a search result be trusted, not just read (no-training floor, baseline with seed spread, stopping rule, the winner rerun over seeds, effect size, logging discipline)?
+7. **search_practices** — how will a search result be trusted, not just read (no-training floor, a trained baseline, stopping rule, whether a repeat is worth its cost, the winner against the baseline in points, what the study logs)?
 8. **results** — which views of the runs answer the hypothesis, does the result clear the bound, and how are the runs shared, named and tagged so others can see who made them and what was explored?
 
 The tool takes an optional `lesson` (1 to 7); if you use the server outside the course, pass lesson 7. Every stage offers only the material of that lesson or earlier. Until the lesson is known, every response asks the assistant to ask for it, the tables are written for lesson 1, and stage 5 returns only that request. Once given, the lesson is kept with the progress; a different lesson on a later call replaces it, and the response says so. `reset=true` clears the progress to start a new conversation. Once `problem` is recorded, later stages quote the metric, acceptance bound and no-training floor from it.
@@ -55,8 +55,10 @@ With the first recorded stage the assistant gives the design a home: the file yo
 Each stage returns a markdown table — question / why it matters / what a good answer names — plus a note to the assistant: these are questions to choose from, ask the one or two the student can answer now, an unanswered one is a reason to experiment, and what gets recorded says what the student said and what the assistant chose for them. Recording a stage (`answers`) returns the roadmap with what is recorded so far; the closing summary comes once every stage has an answer.
 
 **`vectormesh_search_budget`** takes `seconds_per_trial`, `budget_minutes`, and optionally
-`parallel_trials` (default 1) and `seeds_for_rerun` (default 3). It reserves the baseline over
-seeds and the winner's rerun over as many seeds (`seeds_for_rerun` counts each), says how many trials are left for the search, and puts
+`parallel_trials` (default 1) and `repeats` (default 1: the baseline runs once and the winner is
+not run again). It reserves the baseline, says how many trials are left for the search and what
+repeating would cost in trials (cheap for runs under two minutes, an investment the student
+chooses above that), and puts
 the trade — a wide scan of short trials against fewer long ones — to the student as a question.
 
 **Prompts**
@@ -71,10 +73,10 @@ the trade — a wide scan of short trials against fewer long ones — to the stu
   filename (`09-architecture-search.md`), stem, or title.
 
 The content comes from [`docs/`](docs); no build step, no database, no embeddings. The
-[Architecture search](docs/09-architecture-search.md) chapter is the Ray Tune companion: it
-captures the durable principles (a no-training cosine-similarity floor, a trained baseline with a
-seed spread, search-space design, an epoch ceiling plus plateau/early-stop instead of a guessed
-epoch count, reading results one axis at a time, log-once discipline) independent of any one
+[Architecture search](docs/09-architecture-search.md) chapter is the Optuna companion: it
+captures the durable principles (a no-training cosine-similarity floor, a trained baseline as the
+first trial, search-space design, an epoch ceiling plus plateau/early-stop instead of a guessed
+epoch count, reading results one axis at a time, the study as the log) independent of any one
 dataset or notebook, so it stays correct as courses built on top of it change.
 
 ## Requirements

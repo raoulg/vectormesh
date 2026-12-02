@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.19.3
+
+### Changed
+
+- **The search chapter is written for Optuna.** [Chapter 9](docs/09-architecture-search.md)
+  searches with a study: the space is a function of the trial, so a conditional axis is sampled
+  only where it is read; the baseline is the first trial; the sqlite storage of the study is the
+  log; `timeout` and `load_if_exists` stop a search and go on with it. Its examples run in the
+  tests against a real study. `vectormesh_search_method` and the `search` prompt follow it.
+- **Repeating a run is a choice, not a rule.** The baseline runs once and the winner is not run
+  again by default. A run of seconds can be repeated to see how far two runs land apart; a run of
+  two minutes or more is repeated only when a decision hangs on it and the student chooses to
+  spend the time. A difference is read in points against the baseline, beside its cost, and no
+  longer in units of the baseline's standard deviation.
+- `vectormesh_search_budget` takes `repeats` (default 1) in place of `seeds_for_rerun`
+  (default 3), and says what repeating would cost in trials.
+
 ## 0.19.2
 
 ### Changed

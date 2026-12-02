@@ -229,7 +229,7 @@ none:   x
 ```
 
 One component, four values of one axis, so a search can ask "does normalisation help,
-and which" as `tune.choice(["none", "layer", "batch"])`. Any rank: at `(B, C, D)` the
+and which" as `trial.suggest_categorical("norm", ["none", "layer", "batch"])`. Any rank: at `(B, C, D)` the
 batch norm pools every chunk of the batch. Keeps the width.
 
 ### `Activation(kind="gelu")`

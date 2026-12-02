@@ -31,7 +31,7 @@ Full documentation is in **[`docs/`](docs/README.md)**.
 | [Training](docs/06-training.md) | Metrics, loss choice, `vectormesh.training.Trainer` wiring, the batch scripts |
 | [API reference](docs/07-api-reference.md) | Signature tables for everything exported |
 | [Teaching path](docs/08-teaching-path.md) | Notebook-by-notebook map and the questions each one raises |
-| [Architecture search](docs/09-architecture-search.md) | Searching architectures with Ray Tune instead of guessing them |
+| [Architecture search](docs/09-architecture-search.md) | Searching architectures with Optuna instead of guessing them |
 | [Reporters cookbook](docs/10-reporters.md) | mlflow/ray/TensorBoard adapters — none of them a vectormesh dependency |
 
 ## Installation
@@ -110,7 +110,7 @@ image path are all covered in [The data layer](docs/03-data-layer.md).
 `vectormesh.training`.
 
 **What the library does not hold.** It does not fine-tune the encoder: the cache is the boundary.
-It ships no ray or mlflow helpers either; the integration point is the `Reporter` protocol, with
+It ships no optuna, ray or mlflow helpers either; the integration point is the `Reporter` protocol, with
 copy-paste adapters in [Architecture search](docs/09-architecture-search.md) and the
 [Reporters cookbook](docs/10-reporters.md).
 

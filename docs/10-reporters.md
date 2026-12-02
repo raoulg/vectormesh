@@ -46,10 +46,9 @@ def to_mlflow(epoch, train_loss, test_loss, metric_dict):
     mlflow.log_metric("learning_rate", trainer.optimizer.param_groups[0]["lr"], step=epoch)
 ```
 
-**Inside a ray search**, don't do this per epoch — a ray trial runs in its own process, and
-mlflow's sqlite backend does not want concurrent writers from several trials at once. Log from
-the driver, after `tuner.fit()` returns, one run per trial, the way
-[§9.8](09-architecture-search.md) does it.
+**Inside a search**, don't do this per epoch — the study's own storage already holds every
+trial ([§9.8](09-architecture-search.md)), and mlflow's sqlite backend does not want concurrent
+writers from several trials at once.
 
 ---
 
@@ -71,9 +70,9 @@ that as an opaque "worker crashed unexpectedly (SYSTEM_ERROR)" rather than a cle
 at the mix-up.
 
 Per-epoch reporting like this matters when a scheduler (ASHA, `PopulationBasedTraining`) prunes
-trials on intermediate values. If you only need the final score — the common case, and what
-[§9](09-architecture-search.md) uses — skip the reporter entirely and read `trainer.loop()`'s
-return value instead:
+trials on intermediate values. If you only need the final score — the common case — skip the
+reporter entirely and read `trainer.loop()`'s return value instead, the way the Optuna objective
+of [§9.5](09-architecture-search.md) does; the same section has the Optuna reporter for pruning.
 
 ```python
 def trainable(config):
