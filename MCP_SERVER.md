@@ -1,10 +1,10 @@
 # VectorMesh course as an MCP server
 
 This repo ships a small [MCP](https://modelcontextprotocol.io) server,
-[`vectormesh_mcp.py`](vectormesh_mcp.py), that turns the course docs into two coaching methods for
-a coding assistant (Claude Code, Cursor, Codex, Claude Desktop, …) — one for **designing** a deep
-learning architecture for a problem from the library's own principles, and one for **searching**
-an architecture with Ray Tune once there's more than one plausible design.
+[`vectormesh_mcp.py`](vectormesh_mcp.py), that gives a coding assistant (Claude Code, Cursor,
+Codex, Claude Desktop, …) the course docs as material for coaching — for **designing** a deep
+learning architecture for a problem from the library's own principles, and for **searching**
+an architecture once there's more than one plausible design.
 
 the main idea here is to learn how to work *with* an assistant while building a deep learning architecture, grounded in the vectormesh library's ideas
 (the tensor-flow ladder, composition over configuration, is a gate worth its parameters) instead of generic advice.
@@ -13,13 +13,13 @@ the main idea here is to learn how to work *with* an assistant while building a 
 
 - **Designing for a problem:** in Claude Code, run `/vectormesh:design` (optionally describe your
   problem). In any client, just say **"Coach me from my problem to a deep learning model using
-  the vectormesh server: I want to predict … from …."** Expect a conversation, not an answer: your assistant asks which lesson you are in, then guides you through the stages of design, asking you questions one stage at a time and waiting for your actual answers before moving on.
-- **Searching an architecture:** `/vectormesh:search`, or **"Help me set up a Ray Tune search over
+  the vectormesh server: I want to predict … from …."** Your assistant asks which lesson you are in, opens the stage of design that fits where you are, and asks the one or two questions you can answer now. What you cannot answer yet, you find out together: it helps you build a small model, you run it, and you read the result.
+- **Searching an architecture:** `/vectormesh:search`, or **"Help me set up a search over
   my architecture using the vectormesh server."**
 - **Looking something up:** "Using the vectormesh server, get the chapter on components." /
   "Search the vectormesh docs for masked mean." / "What does vectormesh say about chunk alignment?"
 
-The design and search prompts are coaching sessions, not code generators — they're built to ask you what you think before offering an answer, and code comes after the last stage. Using your assistant to answer all eight design stages itself in one go defeats the point; ask it to go back to stage one and actually wait for your answers.
+The server is a source for the assistant, not a gate in front of your work. The aim is that you go round the cycle of design, experiment and analysis many times: the assistant matches its help to you, code may be written at any point, and every run ends with reading the result together. The server tells the assistant so in its instructions; a course's own instructions for coaching or for running a search decide where they differ.
 
 ## What it exposes
 
@@ -30,14 +30,14 @@ The design and search prompts are coaching sessions, not code generators — the
 | `vectormesh_list_concepts` | List all 10 course chapters, in reading order. |
 | `vectormesh_get_concept` | Fetch the full markdown of one chapter. |
 | `vectormesh_search` | Keyword search across every chapter. |
-| `vectormesh_design_checklist` | An eight-stage, table-driven design conversation — see below. |
+| `vectormesh_design_checklist` | Eight stages of design questions, one table per stage, opened in any order — see below. |
 | `vectormesh_search_budget` | How many search trials fit in a time budget, after the baseline and the winner's rerun. |
-| `vectormesh_search_method` | The method for setting up a Ray Tune search, in the right order. |
+| `vectormesh_search_method` | The method for an architecture search: floor, baseline, space, reading the result. |
 
-**`vectormesh_design_checklist` is the centerpiece**, and it is deliberately not a one-shot
-document dump. It walks a student from the problem to a shared result through eight stages **in
-order**, one at a time, and only advances once the assistant reports back what the student
-actually said:
+**`vectormesh_design_checklist` is the centerpiece.** It holds the questions of a design, from
+the problem to a shared result, in eight stages. A call returns one stage's table; the stages
+are a map, not a gate, and any stage opens in any order. A design from scratch starts at
+`problem`; a variation on a design that exists starts at `architecture` or `search_space`:
 
 1. **problem** — what is predicted, from what, for whom? Is deep learning needed at all, or does a simple algorithm do it? Which metrics, and what is the acceptance bound: the lowest score that is good enough to use?
 2. **tensors** — what is the obvious tensor for this data, its rank, what each axis means, and which preprocessor produces it?
@@ -46,13 +46,13 @@ actually said:
 5. **architecture** — the baseline first, then up in complexity: `Serial`/`Parallel`, residual, gated, the fusion point, a range for the model width. Only architectures of the student's lesson or earlier are offered; a later one is named as "comes in lesson N".
 6. **search_space** — which hyperparameters and ranges are worth searching, in what budget, and many short trials or fewer long ones?
 7. **search_practices** — how will a search result be trusted, not just read (no-training floor, baseline with seed spread, stopping rule, the winner rerun over seeds, effect size, logging discipline)?
-8. **results** — which mlflow views answer the hypothesis, does the result clear the bound, and how are the runs shared, named and tagged so others can see who made them and what was explored?
+8. **results** — which views of the runs answer the hypothesis, does the result clear the bound, and how are the runs shared, named and tagged so others can see who made them and what was explored?
 
-The tool takes an optional `lesson` (1 to 7); if you use the server outside the course, pass lesson 7. Every stage offers only the material of that lesson or earlier. Until the lesson is known, every response asks the assistant to ask for it, the tables are written for lesson 1, and stage 5 returns only that request. Once given, the lesson is kept with the progress; a different lesson on a later call replaces it, and the response says so. `reset=true` clears the progress to start a new conversation. Later stages quote the student's own metric, acceptance bound and no-training floor from stage 1 back to them.
+The tool takes an optional `lesson` (1 to 7); if you use the server outside the course, pass lesson 7. Every stage offers only the material of that lesson or earlier. Until the lesson is known, every response asks the assistant to ask for it, the tables are written for lesson 1, and stage 5 returns only that request. Once given, the lesson is kept with the progress; a different lesson on a later call replaces it, and the response says so. `reset=true` clears the progress to start a new conversation. Once `problem` is recorded, later stages quote the metric, acceptance bound and no-training floor from it.
 
-After stage 1 the assistant gives the design a home, `design-log.md` next to your work, and from stage 2 on every stage reminds it to append your answers there. Progress lives in the server's memory, one per client session, so a restarted server starts empty; the log is how to pick up.
+With the first recorded stage the assistant gives the design a home: the file your work already has for such notes, or `design-log.md` next to it. Progress lives in the server's memory, one per client session, so a restarted server starts empty; the file is how to pick up.
 
-Each stage returns a markdown table — question / why it matters / what a good answer names — plus an instruction to the assistant: ask the student, wait for a real answer, don't answer on their behalf, write no code yet, and don't fetch the next stage until this one is actually recorded. The closing summary comes only once every stage has an answer.
+Each stage returns a markdown table — question / why it matters / what a good answer names — plus a note to the assistant: these are questions to choose from, ask the one or two the student can answer now, an unanswered one is a reason to experiment, and what gets recorded says what the student said and what the assistant chose for them. Recording a stage (`answers`) returns the roadmap with what is recorded so far; the closing summary comes once every stage has an answer.
 
 **`vectormesh_search_budget`** takes `seconds_per_trial`, `budget_minutes`, and optionally
 `parallel_trials` (default 1) and `seeds_for_rerun` (default 3). It reserves the baseline over
@@ -61,9 +61,9 @@ the trade — a wide scan of short trials against fewer long ones — to the stu
 
 **Prompts**
 
-- `design` — start the eight-stage design conversation. Takes an optional `idea` (a short
+- `design` — think a design through with the eight stages of questions. Takes an optional `idea` (a short
   description; defaults to a generic framing if you haven't narrowed it down yet).
-- `search` — coach me through setting up a Ray Tune search. Takes an optional `idea`.
+- `search` — coach me through setting up a search. Takes an optional `idea`.
 
 **Resources**
 

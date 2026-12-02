@@ -1,9 +1,9 @@
 # VectorMesh
 
 > 🤖 **Use this course from your coding assistant.** These docs, plus a design-from-principles
-> coach and a Ray Tune search coach, are also available as an MCP server, so tools like Claude
+> coach and a search coach, are also available as an MCP server, so tools like Claude
 > Code, Cursor, or Claude Desktop can query them directly: `/vectormesh:design` coaches a design,
-> `/vectormesh:search` a Ray Tune search. See [MCP_SERVER.md](MCP_SERVER.md).
+> `/vectormesh:search` a search. See [MCP_SERVER.md](MCP_SERVER.md).
 
 A PyTorch framework for **embed once, reuse many times**.
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.19.2
+
+### Changed
+
+- **The design coach is a map, not a gate.** `vectormesh_design_checklist` opens any stage in
+  any order, and recording a stage returns the roadmap, not the next stage's table. Its tables
+  offer their questions as a choice: the assistant asks the one or two a student can answer
+  now, may build a small model for a student who is stuck, and code may be written at any
+  point. The server sends the same stance as its instructions, and the `design` and `search`
+  prompts follow it. A course's own instructions for coaching or for running a search decide
+  where they differ.
+- The stage tables no longer name Ray Tune or mlflow; `vectormesh_search_method` says which of
+  its steps hold for any search library and which are written for Ray Tune.
+
 ## 0.19.1
 
 ### Fixed

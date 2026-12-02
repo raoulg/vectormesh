@@ -6,23 +6,23 @@
 """MCP server that exposes the VectorMesh course as design/search coaching tools.
 
 The course is a set of markdown chapters in `docs/`, indexed by the reading-order table in
-`docs/README.md`. Unlike a code-review server, this one is forward-looking: it coaches a student
-through two activities the docs describe but a chat window cannot enforce on its own —
+`docs/README.md`. Unlike a code-review server, this one is forward-looking: it gives an assistant
+that coaches a student material for two activities —
 
 - **designing** a deep learning architecture for a problem from the library's own principles,
-  worked through as an eight-stage conversation (problem -> tensors -> pretrained models ->
-  context -> architecture -> search space -> search practices -> results) rather than handed
-  over as one document to skim, offering only the architectures of the student's lesson or
-  earlier;
-- **searching** an architecture with Ray Tune once there is more than one plausible design and no
-  principled way to pick between them by inspection.
+  as eight stages of questions (problem -> tensors -> pretrained models -> context ->
+  architecture -> search space -> search practices -> results), offering only the architectures
+  of the student's lesson or earlier;
+- **searching** an architecture once there is more than one plausible design and no principled
+  way to pick between them by inspection.
 
-The design conversation (`vectormesh_design_checklist`) is deliberately stateful *within one
-server process*, one progress per client session: it returns one stage's checklist at a time,
-and only advances once the assistant reports back what the student actually said. Code comes
-after the last stage. A restarted server starts empty; the assistant keeps the record in
-`design-log.md`. The point is to make the assistant cooperate and think *with* the student
-against this library's own framework, not hand them a finished pipeline.
+The stages are a map, not a gate. `vectormesh_design_checklist` returns one stage's questions
+at a time, any stage in any order, and the assistant chooses the questions this student can
+answer now; code may be written at any point, because a student may come to understand a
+design by running it. The tool keeps what the student said per stage, one progress per client
+session, *within one server process*. A restarted server starts empty; the assistant keeps the
+record in a file next to the student's work. The point is that the assistant thinks *with* the
+student against this library's own framework, and that the student keeps experimenting.
 
 It also exposes the chapters themselves for lookup and keyword search, the same way the
 `codestyle` MCP server exposes its guidelines. It reads `docs/` from disk when they sit next to
@@ -86,7 +86,19 @@ def _load_text(rel_path: str) -> str:
     return _remote_cache[rel_path]
 
 
-mcp = FastMCP("vectormesh_mcp")
+COACHING = (
+    "This server is a source for an assistant that coaches a student; it does not gate the "
+    "student's work. The aim is that the student goes round the cycle design, experiment, "
+    "analyse, design many times. Match the help to the student: for one who finds the concepts "
+    "hard, build a small model from the components of their lesson, help them run it, and read "
+    "the result with them; for one who is finding their feet, help combine more components; "
+    "challenge one who is ahead. Understanding may come before the run or after it. From a "
+    "stage of `vectormesh_design_checklist`, ask the one or two questions this student can "
+    "answer now, and never work through all of them before something is built. Where a course "
+    "gives its own instructions for coaching or for running a search, those decide."
+)
+
+mcp = FastMCP("vectormesh_mcp", instructions=COACHING)
 
 
 # --------------------------------------------------------------------------- #
@@ -422,12 +434,12 @@ async def vectormesh_search(params: SearchInput) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# The design conversation — eight stages, walked through one at a time
+# The design conversation — eight stages of questions, opened in any order
 # --------------------------------------------------------------------------- #
 
 
 class DesignStage(str, Enum):
-    """A stage in the pre-design conversation, in the order it must happen."""
+    """A stage of the design conversation, in the order a design from scratch walks them."""
 
     problem = "problem"
     tensors = "tensors"
@@ -479,8 +491,7 @@ LESSONS: dict[int, dict[str, tuple[str, ...]]] = {
         ),
         "ideas": (
             "linear and MLP heads on frozen pretrained image encoders (caches)",
-            "ray tune search",
-            "mlflow",
+            "a search over a space, with every run logged",
         ),
     },
     2: {
@@ -600,7 +611,7 @@ STAGE_INTRO: dict[DesignStage, str] = {
         "makes the architecture question moot."
     ),
     DesignStage.architecture: (
-        "Only now — with the shapes and the streams named — does it make sense to ask which "
+        "With the shapes and the streams named, the question is which "
         f"compositions ({_core()} §1.6, {{patterns}}) are possible. Start with the "
         "baseline, then go up in complexity only when the baseline falls short of the "
         "acceptance bound."
@@ -1024,7 +1035,7 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
             "budget",
             "What is the budget (ten minutes, an hour), and how many trials fit in it? "
             "(`vectormesh_search_budget` does the arithmetic)",
-            "Sets `num_samples` honestly instead of picking a round number that sounds fine, "
+            "Sets the number of trials honestly instead of picking a round number that sounds fine, "
             "after reserving the baseline and the winner's rerun.",
             "the budget, seconds per trial, and the trial count that follows",
         ),
@@ -1038,7 +1049,7 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
         Row(
             "one_metric",
             "What is the ONE metric the search optimizes for?",
-            "`tune.TuneConfig` needs exactly one metric and mode — decide before writing the "
+            "A search optimizes exactly one metric in one direction — decide before writing the "
             "search space, not after reading confusing results.",
             "the metric name and whether it's maximised or minimised",
         ),
@@ -1082,16 +1093,17 @@ STAGE_ROWS: dict[DesignStage, list[Row]] = {
         Row(
             "logging",
             f"Where and when will you log? ({_search_ch()} §9.8)",
-            "Each trial runs in its own process; logging from inside the trainable makes "
-            "concurrent writers corrupt or block a shared sqlite store.",
-            "logging from the driver after `tuner.fit()` returns: one mlflow run per trial "
-            "(role `trial`), plus the `baseline` and `final` runs",
+            "Trials that run in processes of their own and each write to one shared sqlite store "
+            "corrupt or block it. A course's own study script already logs; then name what it "
+            "logs.",
+            "one logged run per trial (role `trial`), plus the `baseline` and `final` runs, "
+            "written by the process that drives the search",
         ),
     ],
     DesignStage.results: [
         Row(
             "views",
-            "Which mlflow views will you read?",
+            "Which views of the runs will you read?",
             "Each view answers a different question; reading only the best row lets a lucky "
             "trial pass for a result.",
             "a run table filtered on the final runs, parameters against the score over all "
@@ -1208,29 +1220,21 @@ _ASK_LESSON = (
 
 
 _PLAN_HOME = (
-    "**Before opening stage 2, give this design a home.** The progress this tool keeps is in "
-    "memory for this server process only: a restarted server starts empty, so it is not the "
-    "record. Keep the record in a plain markdown file, `design-log.md`, next to the student's "
-    "work (their notebook or script), written with your own file tools — this server has "
-    "none of its own. If the student already uses a planning or tracking tool you can reach, "
-    "offer that instead; ask which home they want, but assume one is worth having.\n\n"
-    "Write the first entry now: the lesson, and what stage 1 established in the student's "
-    "words (what is predicted, the metric, the acceptance bound, the no-training floor). "
-    "Append to it after every later stage. To pick up after a restart, read the log, record "
-    "each logged stage again with its logged answers, and continue from the first one that "
-    "is missing.\n\n"
+    "**Give this design a home.** The progress this tool keeps is in memory for this server "
+    "process only: a restarted server starts empty, so it is not the record. Where the "
+    "student's work already has a file for notes on the student or the design (a course's own, "
+    "a planning tool you can reach), write there. Otherwise keep a plain markdown file, "
+    "`design-log.md`, next to their notebook or script, written with your own file tools — "
+    "this server has none of its own.\n\n"
+    "Write down the lesson and what this stage established in the student's words. To pick up "
+    "after a restart, read the file and record each stage again with its noted answers.\n\n"
 )
 
 _LOG_REMINDER = (
-    "**Append the student's answers to `design-log.md`** (or the home chosen after stage 1) "
-    "before opening the next stage. That log, not this chat, is the record: a restarted "
-    "server starts empty, and the log is how to pick up."
+    "**Note what the student said in the design's home** (`design-log.md`, or the file their "
+    "work already has). That file, not this chat, is the record: a restarted server starts "
+    "empty."
 )
-
-
-def _next_stage(stage: DesignStage) -> DesignStage | None:
-    idx = STAGE_ORDER.index(stage)
-    return STAGE_ORDER[idx + 1] if idx + 1 < len(STAGE_ORDER) else None
 
 
 def _effective_lesson(lesson: int | None) -> int:
@@ -1285,10 +1289,12 @@ def _roadmap(state: DesignProgress) -> str:
         "# Designing something new with VectorMesh — an eight-stage conversation",
         "",
         (
-            "This is deliberately not a single document to skim. Work through these eight stages "
-            "with the student, in order, one call to this tool per stage — each later stage "
-            "assumes the earlier ones were actually reasoned through together, not skipped. Code "
-            "comes after the last stage, not before."
+            "Eight stages of questions, one call to this tool per stage. They are a map, not a "
+            "gate: open the stage that fits where the student is, in any order, and ask the one "
+            "or two questions they can answer now. Code may be written at any point. A student "
+            "who cannot answer a question yet may find the answer in an experiment: build a "
+            "small model from the components of their lesson, run it, and come back to the "
+            "question with the result in front of them."
         ),
         "",
     ]
@@ -1300,9 +1306,10 @@ def _roadmap(state: DesignProgress) -> str:
     lines += [
         "",
         (
-            'Call this tool again with `stage="problem"` to begin — always start there for a new '
-            "idea, even if it feels obvious; every later stage is measured against the metric and "
-            "acceptance bound that stage 1 establishes."
+            'A design from scratch starts at `stage="problem"`: the later stages quote the metric '
+            "and the acceptance bound named there. A student who tries a variation on a design "
+            "that exists opens the stage the variation is about, usually `architecture` or "
+            "`search_space`."
         ),
     ]
     return "\n".join(lines)
@@ -1344,17 +1351,16 @@ def _stage_table(stage: DesignStage, state: DesignProgress) -> str:
     lines += [
         "",
         (
-            "**How to use this table:** ask the student these questions yourself — together or one "
-            "at a time, your judgement. Do NOT answer them yourself, and do not treat this as done "
-            "until they've engaged in their own words. Write no code yet: code comes after the "
-            "last stage. Once they have answered, call "
-            f'`vectormesh_design_checklist` again with `stage="{stage.value}"` and '
-            "`answers=<a summary of what they actually said>` to record it and receive the next "
-            "stage."
+            "**How to use this table:** these are questions to choose from, not a list to get "
+            "through. Ask the one or two this student can answer now. One they cannot answer "
+            "yet is a reason to experiment: build a small model, run it, and ask again with the "
+            "result in front of them. You may propose and build a design for a student who is "
+            "stuck; say what you chose and read the result with them. To keep what was "
+            f'settled, call `vectormesh_design_checklist` again with `stage="{stage.value}"` and '
+            "`answers=<what the student said, and what you chose for them>`: record what "
+            "happened, and do not put words in the student's mouth."
         ),
     ]
-    if stage is not STAGE_ORDER[0]:
-        lines += ["", _LOG_REMINDER]
     return "\n".join(lines)
 
 
@@ -1367,8 +1373,8 @@ def _completion_summary(state: DesignProgress) -> str:
         lines += [f"Lesson: **{state.lesson}**", ""]
     lines += [
         (
-            "What was reasoned through, in order — append this as the closing section of "
-            "`design-log.md` (or the home chosen after stage 1), not as a separate document:"
+            "What was settled, per stage — note it in the design's home (`design-log.md`, or the "
+            "file the student's work already has), not as a separate document:"
         ),
         "",
     ]
@@ -1378,8 +1384,8 @@ def _completion_summary(state: DesignProgress) -> str:
         lines.append("")
     lines += [
         (
-            "Now is the right time to write code, if the student wants it: a baseline first, "
-            "built from the components stage 5 offered. If the 'architecture' or 'search_space' "
+            "A baseline built from the components stage 5 offered is the first thing to run, if "
+            "it has not run yet. If the 'architecture' or 'search_space' "
             "answers named more than one plausible variant, call `vectormesh_search_method` (or "
             "run the `search` prompt) next, rather than picking one by feel."
         ),
@@ -1395,18 +1401,18 @@ class DesignChecklistInput(BaseModel):
     stage: DesignStage | None = Field(
         default=None,
         description=(
-            "Which stage to open. Omit on the very first call to get the roadmap and confirm "
-            "where to start (always 'problem' for a new idea). One of: problem, tensors, "
-            "pretrained, context, architecture, search_space, search_practices, results."
+            "Which stage to open, in any order. Omit to get the roadmap of all eight with what "
+            "is recorded so far. One of: problem, tensors, pretrained, context, architecture, "
+            "search_space, search_practices, results."
         ),
     )
     answers: str | None = Field(
         default=None,
         description=(
-            "A summary, in your own words, of what the student actually said when asked this "
-            "stage's questions. Omit to just receive the stage's checklist. Provide it on a "
-            "second call for the SAME stage to record it and advance to the next stage. Do not "
-            "fabricate this on the student's behalf — it must reflect their real answers."
+            "What was settled for this stage: what the student said, and what you chose for "
+            "them where they could not answer yet. Omit to just receive the stage's questions. "
+            "Provide it to record the stage. Record what happened: do not present a choice of "
+            "yours as the student's answer."
         ),
         max_length=4000,
     )
@@ -1432,7 +1438,7 @@ class DesignChecklistInput(BaseModel):
 @mcp.tool(
     name="vectormesh_design_checklist",
     annotations={
-        "title": "Walk through the pre-design checklist with a student, one stage at a time",
+        "title": "Questions for one stage of a design, to choose from with a student",
         "readOnlyHint": False,
         "destructiveHint": False,
         "idempotentHint": False,
@@ -1440,17 +1446,17 @@ class DesignChecklistInput(BaseModel):
     },
 )
 async def vectormesh_design_checklist(params: DesignChecklistInput) -> str:
-    """Coach a student through eight stages of thinking BEFORE they design anything.
+    """Questions for one stage of designing an architecture, to choose from with a student.
 
-    This is a conversation, not a document dump: each call returns exactly ONE stage's checklist
-    table. Ask the student those questions yourself, in the chat, and wait for real answers — do
-    not answer on their behalf. Once they've responded, call this tool again with the SAME
-    `stage` and their answers summarised in `answers`; that records the stage and returns the
-    next one. Progress, including the student's lesson, is held in memory per client session
-    for this server process only, and is not persisted across restarts. Code comes after the
-    last stage.
+    Each call returns ONE stage's table of questions. The stages are a map, not a gate: open
+    any stage in any order, ask the one or two questions this student can answer now, and
+    write code whenever it helps. A student who cannot answer a question yet may find the
+    answer by running a small experiment; ask again with the result in front of them. To keep
+    what was settled, call again with the same `stage` and `answers`; later stages quote the
+    metric and the acceptance bound recorded for `problem`. Progress, including the student's
+    lesson, is held in memory per client session for this server process only.
 
-    The eight stages, in the order they must happen:
+    The eight stages, in the order a design from scratch walks them:
         1. problem            — what is predicted, is deep learning needed, which metric, and
                                  what score is good enough?
         2. tensors            — what shape is the data actually in, right now?
@@ -1461,7 +1467,7 @@ async def vectormesh_design_checklist(params: DesignChecklistInput) -> str:
         6. search_space       — of the open questions, which are worth searching, in what
                                  budget?
         7. search_practices   — how will a search result be trusted, not just read?
-        8. results            — how are the runs read in mlflow and shared?
+        8. results            — how are the runs read and shared?
 
     Every table is written for the student's lesson: rows and examples that need later
     material are left out. While the lesson is unknown, the tables are written for lesson 1
@@ -1470,18 +1476,17 @@ async def vectormesh_design_checklist(params: DesignChecklistInput) -> str:
     Args:
         params (DesignChecklistInput):
             - stage (DesignStage | None): which stage to open; omit for the roadmap.
-            - answers (str | None): the student's answers to the CURRENT stage, in your
-              words; omit to just receive the stage's checklist.
+            - answers (str | None): what was settled for this stage; omit to just receive
+              the stage's questions.
             - lesson (int | None): the student's lesson (1 to 7); kept once given. While it
               is unknown, the response asks you to ask the student for it. A different lesson
               on a later call replaces it, and the response says so.
             - reset (bool): True clears this session's progress first.
 
     Returns:
-        str: The roadmap (no stage given), a stage's checklist table (stage given, no answers
-        yet), or a recorded confirmation plus the next stage's checklist (stage + answers given).
-        After the last stage, returns a recap of everything recorded once every stage has an
-        answer; while one is missing, it returns the first unrecorded stage instead.
+        str: The roadmap (no stage given), a stage's table (stage given, no answers), or a
+        confirmation of what was recorded plus the roadmap (stage + answers given). Once every
+        stage has an answer, a recap of everything recorded.
     """
     key = _session_key()
     notes = ""
@@ -1508,23 +1513,10 @@ async def vectormesh_design_checklist(params: DesignChecklistInput) -> str:
 
     state.answers[stage.value] = params.answers.strip()
     recap = f"✅ Recorded for **{STAGE_TITLE[stage]}**: {params.answers.strip()}\n\n"
-    nxt = _next_stage(stage)
-    if nxt is None:
-        missing = [s for s in STAGE_ORDER if s.value not in state.answers]
-        if not missing:
-            return notes + ask + _completion_summary(state)
-        nxt = missing[0]
-        recap += (
-            f"**Not finished yet:** {', '.join(f'`{s.value}`' for s in missing)} "
-            "has no recorded answer. Here is the first of them.\n\n"
-        )
-
-    if stage is STAGE_ORDER[0]:
-        recap += _PLAN_HOME
-    table = _stage_table(nxt, state)
-    return notes + (
-        recap + table if table.startswith(_ASK_LESSON) else ask + recap + table
-    )
+    if all(s.value in state.answers for s in STAGE_ORDER):
+        return notes + ask + _completion_summary(state)
+    home = _PLAN_HOME if len(state.answers) == 1 else _LOG_REMINDER + "\n\n"
+    return notes + ask + recap + home + _roadmap(state)
 
 
 # --------------------------------------------------------------------------- #
@@ -1680,7 +1672,7 @@ async def vectormesh_search_budget(
 
 
 # --------------------------------------------------------------------------- #
-# The search method — an ordered, linked checklist for executing a Ray Tune search
+# The search method — an ordered, linked checklist for an architecture search
 # --------------------------------------------------------------------------- #
 
 
@@ -1703,7 +1695,7 @@ class SearchMethodInput(BaseModel):
 @mcp.tool(
     name="vectormesh_search_method",
     annotations={
-        "title": "Get the method for a Ray Tune architecture search",
+        "title": "Get the method for an architecture search",
         "readOnlyHint": True,
         "destructiveHint": False,
         "idempotentHint": True,
@@ -1711,11 +1703,13 @@ class SearchMethodInput(BaseModel):
     },
 )
 async def vectormesh_search_method(params: SearchMethodInput) -> str:
-    """Return the method for setting up a Ray Tune architecture search over VectorMesh components.
+    """Return the method for an architecture search over VectorMesh components.
 
-    Call this once `vectormesh_design_checklist` has been worked through (particularly the
-    search_space and search_practices stages) and there is more than one plausible design with
-    no principled way to pick between them by inspection. This returns the *order of operations*
+    Call this when there is more than one plausible design with no principled way to pick
+    between them by inspection. Steps 1, 2, 5 and 6 hold for any search library; steps 3, 4, 7
+    and 8 are written for Ray Tune, the library of the chapter's template. A course that runs
+    its searches through a study script of its own follows that script for those steps. This
+    returns the *order of operations*
     and links to the full chapter, which has a runnable `trainable()` template built from this
     library's own gating components; fetch it with `vectormesh_get_concept('09')` when ready to
     write code. Below lesson 3 (or while the student's lesson is unknown) the result says the
@@ -1737,8 +1731,11 @@ async def vectormesh_search_method(params: SearchMethodInput) -> str:
         f"# Searching: {params.idea}",
         "",
         (
-            "Do these in order — reversing the order (e.g. reading results before establishing a "
-            f"baseline) is the most common way a search stops being trustworthy. Full chapter: {url}"
+            "The order matters: a result read before there is a baseline is the most common way a "
+            "search stops being trustworthy. Steps 1, 2, 5 and 6 hold for any search library; "
+            "steps 3, 4, 7 and 8 are written for Ray Tune. Where a course runs its searches "
+            "through a study script of its own (which measures the baseline, runs the trials and "
+            f"logs them), that script takes the place of those steps. Full chapter: {url}"
         ),
         "",
         (
@@ -1824,9 +1821,9 @@ async def vectormesh_search_method(params: SearchMethodInput) -> str:
 @mcp.prompt(
     name="design",
     description=(
-        "Start an eight-stage design conversation (problem, tensors, pretrained, context, "
-        "architecture, search_space, search_practices, results) for a deep learning "
-        "architecture built with VectorMesh."
+        "Think a design through with the eight stages of questions (problem, tensors, "
+        "pretrained, context, architecture, search_space, search_practices, results) for a deep "
+        "learning architecture built with VectorMesh."
     ),
 )
 def design_prompt(idea: str = "a new component or architecture idea") -> str:
@@ -1837,26 +1834,27 @@ def design_prompt(idea: str = "a new component or architecture idea") -> str:
             framing if the student has not narrowed it down yet.
     """
     return (
-        f"I want to design {idea} using VectorMesh. Coach me through it as a mentor helping me "
-        "think, not as someone writing the code for me.\n\n"
+        f"I want to design {idea} using VectorMesh. Coach me so that I get to running "
+        "experiments and learn from what they show.\n\n"
         "Step 1: call the `vectormesh_design_checklist` tool with no stage to get the roadmap, "
         "and ask me which lesson of the course I am in; pass it as `lesson` from then on.\n"
-        'Step 2: call it again with `stage="problem"` and ask me those questions yourself, in '
-        "the chat. Wait for my real answers — don't answer for me.\n"
-        "Step 3: once I've answered, call the tool again with the same stage and a summary of "
-        "what I said in `answers`, to record it and get the next stage. Repeat this for every "
-        "stage, in order — never skip ahead, and never fetch two stages before I've answered the "
-        "first. The eight stages are problem, tensors, pretrained, context, architecture, "
-        "search_space, search_practices and results. Write no code before the last one.\n"
-        "Step 4: after the last stage, summarise what we worked out together and tell me whether "
-        "I should run the `search` prompt next (if there's more than one plausible variant) or "
-        "just start building."
+        "Step 2: open the stage that fits where I am. The eight stages are problem, tensors, "
+        "pretrained, context, architecture, search_space, search_practices and results; a "
+        "design from scratch starts at problem, a variation on a design I already have starts "
+        "at architecture or search_space.\n"
+        "Step 3: from that stage, ask me the one or two questions I can answer now. Do not "
+        "walk me through all of them before something is built. When I cannot answer, help me "
+        "build a small model from the components of my lesson and run it, and ask again with "
+        "the result in front of us.\n"
+        "Step 4: record what we settled with `answers`, and say honestly which parts were mine "
+        "and which you chose for me.\n"
+        "Step 5: after every run, read the result with me before we design the next one."
     )
 
 
 @mcp.prompt(
     name="search",
-    description="Coach me through setting up a Ray Tune search over a VectorMesh architecture.",
+    description="Coach me through setting up a search over a VectorMesh architecture.",
 )
 def search_prompt(idea: str = "my architecture idea") -> str:
     """A one-command search coaching session.
@@ -1865,16 +1863,17 @@ def search_prompt(idea: str = "my architecture idea") -> str:
         idea: what the student wants to search over (a short description).
     """
     return (
-        f"I want to search over {idea} using Ray Tune, against VectorMesh components. Coach me "
-        "through it in the right order.\n\n"
+        f"I want to search over {idea}, against VectorMesh components. Coach me through "
+        "it.\n\n"
         "Step 1: call the `vectormesh_search_method` tool with my idea to get the ordered "
         "checklist.\n"
-        "Step 2: follow it with me in order — starting with the no-training floor and the "
-        "trained baseline's seed spread, never skipping ahead to the search space or the "
-        "results.\n"
-        "Step 3: when we get to writing the trainable function, call "
+        "Step 2: follow it with me: the no-training floor and the trained baseline come before "
+        "the search, so its results have something to be read against. If my course has a "
+        "study script of its own, we use that for the search.\n"
+        "Step 3: if we write a Ray Tune trainable ourselves, call "
         "`vectormesh_get_concept('09')` for the runnable template and adapt it to my idea rather "
-        "than writing one from scratch."
+        "than writing one from scratch.\n"
+        "Step 4: read the result with me, one axis at a time."
     )
 
 

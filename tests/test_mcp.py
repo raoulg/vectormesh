@@ -99,18 +99,33 @@ def test_short_answer_does_not_advance():
     assert "problem" not in state().answers
 
 
-def test_long_answer_advances():
+def test_long_answer_is_recorded_and_returns_the_roadmap():
     text = checklist(stage="problem", answers=LONG, lesson=2)
     assert "Recorded for" in text
-    assert "# Stage: 2." in text
+    assert "# Stage:" not in text
+    assert "✅ **1." in text
+    assert "▢ **2." in text
     assert state().answers["problem"] == LONG
 
 
-def test_every_table_tells_the_assistant_not_to_answer():
+def test_every_table_offers_its_questions_as_a_choice():
     for stage in mcp_script.STAGE_ORDER:
         text = checklist(stage=stage.value, lesson=3)
-        assert "Do NOT answer them yourself" in text
-        assert "Write no code yet" in text
+        assert "questions to choose from" in text
+        assert "do not put words in the student's mouth" in text
+        assert "Write no code" not in text
+
+
+def test_a_stage_opens_without_the_stages_before_it():
+    text = checklist(stage="search_space", lesson=2)
+    assert text.startswith("# Stage: 6.")
+    checklist(stage="architecture", answers=LONG)
+    assert list(state().answers) == ["architecture"]
+
+
+def test_the_server_tells_the_assistant_how_to_coach():
+    assert "does not gate" in mcp_script.mcp.instructions
+    assert "before the run or after it" in mcp_script.mcp.instructions
 
 
 def test_lesson_is_asked_for_until_given_and_then_kept():
@@ -269,13 +284,13 @@ def test_metric_and_bound_are_quoted_later():
 
 
 def test_full_walk_returns_eight_different_tables():
-    tables = [checklist(stage="problem", lesson=5)]
-    for stage in mcp_script.STAGE_ORDER:
-        tables.append(checklist(stage=stage.value, answers=f"{LONG} ({stage.value})"))
-    stage_tables = [tables[0]] + [t.split("\n\n", 1)[1] for t in tables[1:-1]]
-    assert len(stage_tables) == 8
-    assert len(set(stage_tables)) == 8
-    assert tables[-1].startswith("# All eight stages recorded")
+    tables = [
+        checklist(stage=stage.value, lesson=5) for stage in mcp_script.STAGE_ORDER
+    ]
+    assert len(set(tables)) == 8
+    for stage in reversed(mcp_script.STAGE_ORDER):
+        last = checklist(stage=stage.value, answers=f"{LONG} ({stage.value})")
+    assert last.startswith("# All eight stages recorded")
 
 
 def test_design_prompt_names_the_eight_stages():
@@ -342,8 +357,8 @@ def test_budget_tool_states_the_trade_as_a_question():
 
 def test_stage_7_and_8_agree_on_logging():
     logging = _row("search_practices", "logging", 4)
-    assert "after `tuner.fit()` returns" in logging.names
-    assert "one mlflow run per trial" in logging.names
+    assert "one logged run per trial" in logging.names
+    assert "mlflow" not in logging.names
     views = _row("results", "views", 4)
     assert "§10.1" not in views.question
     assert "final runs" in views.names
@@ -403,13 +418,12 @@ def test_without_a_transport_session_all_calls_share_one_progress():
     assert state().lesson == 6
 
 
-def test_last_stage_returns_the_first_unrecorded_stage():
+def test_the_recap_waits_for_every_stage():
     checklist(stage="problem", answers=LONG, lesson=4)
     checklist(stage="tensors", answers=LONG)
     text = checklist(stage="results", answers=LONG)
     assert "All eight stages recorded" not in text
-    assert "# Stage: 3." in text
-    assert "`pretrained`" in text
+    assert "▢ **3." in text
     for stage in mcp_script.STAGE_ORDER[2:-1]:
         checklist(stage=stage.value, answers=LONG)
     assert checklist(stage="results", answers=LONG).startswith(
@@ -431,11 +445,10 @@ def test_stage_1_gives_the_design_a_home():
     assert "restarted server starts empty" in text
 
 
-def test_stages_2_to_8_remind_to_append_to_the_log():
-    reminder = "Append the student's answers to `design-log.md`"
-    assert reminder not in checklist(stage="problem", lesson=4)
-    for stage in mcp_script.STAGE_ORDER[1:]:
-        assert reminder in checklist(stage=stage.value), stage
+def test_a_later_recording_reminds_to_note_it_in_the_home():
+    reminder = "Note what the student said in the design's home"
+    assert reminder not in checklist(stage="problem", answers=LONG, lesson=4)
+    assert reminder in checklist(stage="tensors", answers=LONG)
 
 
 def test_budget_says_when_the_long_option_does_not_fit():
