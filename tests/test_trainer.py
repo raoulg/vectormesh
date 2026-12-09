@@ -5,6 +5,8 @@ Covers:
   - a checkpoint save is the only thing that ever creates a directory
   - reporters are plain callables, called once per epoch, in order
   - Trainer.loop() returns a TrainResult
+  - param_groups reach the optimizer, each with its own learning rate
+  - scheduler_interval steps the scheduler per epoch or per optimizer step
 """
 
 from typing import Any
@@ -547,3 +549,116 @@ def test_the_default_monitor_is_the_validation_loss_minimised(tmp_path):
     trainer = _scripted_trainer(tmp_path, losses, {"patience": 3}, accuracy=accuracy)
     result = trainer.loop()
     assert (result.epoch, result.stopped_epoch) == (1, 4)
+
+
+class _EncoderHead(nn.Module):
+    """A pretrained part and a fresh head, for parameter groups."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.encoder = nn.Linear(4, 4)
+        self.head = nn.Linear(4, 2)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.encoder(x))
+
+
+def _two_lr_groups(model: nn.Module) -> list[dict[str, Any]]:
+    assert isinstance(model, _EncoderHead)
+    return [
+        {"params": model.encoder.parameters(), "lr": 1e-5},
+        {"params": model.head.parameters()},
+    ]
+
+
+def test_param_groups_reach_the_optimizer_with_their_own_lr(tmp_path):
+    train_dl, valid_dl = _dataloaders()
+    model = _EncoderHead()
+    trainer = Trainer(
+        model=model,
+        settings=_settings(tmp_path, optimizer_kwargs={"lr": 1e-3}),
+        loss_fn=nn.CrossEntropyLoss(),
+        optimizer=torch.optim.AdamW,
+        traindataloader=train_dl,
+        validdataloader=valid_dl,
+        progress=False,
+        param_groups=_two_lr_groups,
+    )
+    encoder, head = trainer.optimizer.param_groups
+    assert encoder["lr"] == 1e-5
+    assert head["lr"] == 1e-3  # optimizer_kwargs fill in what a group leaves out
+    assert {id(p) for p in encoder["params"]} == {
+        id(p) for p in model.encoder.parameters()
+    }
+    assert {id(p) for p in head["params"]} == {id(p) for p in model.head.parameters()}
+    trainer.loop()
+
+
+def test_without_param_groups_the_optimizer_gets_all_parameters(tmp_path):
+    trainer = _trainer(tmp_path)
+    (group,) = trainer.optimizer.param_groups
+    assert {id(p) for p in group["params"]} == {
+        id(p) for p in trainer.model.parameters()
+    }
+    assert group["lr"] == 1e-3
+
+
+def test_empty_param_groups_raise(tmp_path):
+    with pytest.raises(VectorMeshError, match="param_groups"):
+        _trainer(tmp_path, param_groups=lambda model: [])
+
+
+def _scheduled_trainer(tmp_path, interval: str, epochs: int) -> Trainer:
+    """SGD at lr 1.0, halved by the scheduler at every step it takes."""
+    train_dl, valid_dl = _dataloaders()
+    settings = _settings(
+        tmp_path,
+        epochs=epochs,
+        optimizer_kwargs={"lr": 1.0},
+        scheduler_kwargs={"gamma": 0.5},
+        scheduler_interval=interval,
+    )
+    return Trainer(
+        model=nn.Linear(4, 2),
+        settings=settings,
+        loss_fn=nn.CrossEntropyLoss(),
+        optimizer=torch.optim.SGD,
+        traindataloader=train_dl,
+        validdataloader=valid_dl,
+        scheduler=torch.optim.lr_scheduler.ExponentialLR,
+        progress=False,
+    )
+
+
+def test_scheduler_interval_defaults_to_epoch(tmp_path):
+    assert _settings(tmp_path).scheduler_interval == "epoch"
+
+
+@pytest.mark.parametrize("interval", ["epoch", "step"])
+def test_scheduler_steps_once_per_epoch_or_per_optimizer_step(tmp_path, interval):
+    epochs = 3
+    trainer = _scheduled_trainer(tmp_path, interval, epochs)
+    steps = trainer.settings.train_steps
+    trainer.loop()
+    expected = epochs * steps if interval == "step" else epochs
+    assert trainer.optimizer.param_groups[0]["lr"] == pytest.approx(0.5**expected)
+
+
+def test_reduce_lr_on_plateau_with_step_interval_raises(tmp_path):
+    train_dl, valid_dl = _dataloaders()
+    settings = _settings(
+        tmp_path,
+        scheduler_kwargs={"factor": 0.5, "patience": 2},
+        scheduler_interval="step",
+    )
+    with pytest.raises(VectorMeshError, match="ReduceLROnPlateau"):
+        Trainer(
+            model=nn.Linear(4, 2),
+            settings=settings,
+            loss_fn=nn.CrossEntropyLoss(),
+            optimizer=torch.optim.Adam,
+            traindataloader=train_dl,
+            validdataloader=valid_dl,
+            scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau,
+            progress=False,
+        )

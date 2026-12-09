@@ -28,7 +28,7 @@ Full documentation is in **[`docs/`](docs/README.md)**.
 | [The data layer](docs/03-data-layer.md) | Vectorizers, `VectorCache`, metadata, `DatasetSchema`, collation |
 | [Components](docs/04-components.md) | Every building block, with shapes and when to reach for it |
 | [Architectures](docs/05-architectures.md) | Composition patterns from a two-line baseline to chunk-level MoE fusion |
-| [Training](docs/06-training.md) | Metrics, loss choice, `vectormesh.training.Trainer` wiring, the batch scripts |
+| [Training](docs/06-training.md) | Metrics, loss choice, `vectormesh.training.Trainer` wiring, fine-tuning with parameter groups and a per-step schedule, the batch scripts |
 | [API reference](docs/07-api-reference.md) | Signature tables for everything exported |
 | [Teaching path](docs/08-teaching-path.md) | Notebook-by-notebook map and the questions each one raises |
 | [Architecture search](docs/09-architecture-search.md) | Searching architectures with Optuna instead of guessing them |
@@ -181,7 +181,7 @@ uv run python scripts/add_chunked_regex.py     # + chunk-aligned regex column
 uv run python scripts/train_moe_parallel.py    # train
 ```
 
-Full list: [Training §6.5](docs/06-training.md#65-the-scripts).
+Full list: [Training §6.8](docs/06-training.md#68-the-scripts).
 
 ## Development
 

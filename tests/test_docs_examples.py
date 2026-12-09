@@ -1,6 +1,7 @@
 """The examples in the docs run against the current API: the search of
-docs/09-architecture-search.md, and the convolution and recurrence examples in
-docs/04-components.md (§4.5c, §4.5d), which are executed whole, their asserts included.
+docs/09-architecture-search.md, the convolution and recurrence examples in
+docs/04-components.md (§4.5c, §4.5d), which are executed whole, their asserts included, and
+the fine-tuning example of docs/06-training.md (§6.7).
 
 What runs for chapter 9: the blocks of §9.3 (the baseline), §9.4 (the space) and §9.5 (the
 objective and the study) are extracted from the markdown and executed against a tiny
@@ -18,6 +19,7 @@ from datasets import ClassLabel, Dataset, Features, Sequence, Value
 DOCS = Path(__file__).parent.parent / "docs"
 DOC = DOCS / "09-architecture-search.md"
 COMPONENTS_DOC = DOCS / "04-components.md"
+TRAINING_DOC = DOCS / "06-training.md"
 DIM = 8
 N_CLASSES = 3
 
@@ -169,3 +171,16 @@ def test_component_examples_run(heading):
             **{n: getattr(components, n) for n in components.__all__},
         }
         exec(compile(code, str(COMPONENTS_DOC), "exec"), namespace)  # noqa: S102
+
+
+def test_fine_tuning_example_runs(tmp_path, monkeypatch):
+    """§6.7 trains with two learning rates and steps its schedule per optimizer step."""
+    monkeypatch.chdir(tmp_path)  # the example's logdir is relative to the cwd
+    (code,) = _section_blocks(TRAINING_DOC, "6.7 Fine-tuning")
+    namespace: dict = {"__name__": "docs_example"}
+    exec(compile(code, str(TRAINING_DOC), "exec"), namespace)  # noqa: S102
+    trainer = namespace["trainer"]
+    encoder, head = trainer.optimizer.param_groups
+    assert encoder["initial_lr"] == 1e-5
+    assert head["initial_lr"] == 1e-3
+    assert trainer.scheduler.last_epoch == namespace["total_steps"]

@@ -8,8 +8,9 @@ see `trainer.py`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -34,6 +35,10 @@ class TrainerSettings(FormattedBase):
     # ReduceLROnPlateau's own PyTorch default, restated as the fallback for when
     # a scheduler is requested but no kwargs were given.
     scheduler_kwargs: dict[str, Any] | None = {"factor": 0.1, "patience": 10}
+    # When the scheduler steps: "epoch" once per epoch after validation (what
+    # ReduceLROnPlateau needs), "step" after every optimizer step (warmup,
+    # one-cycle and cosine schedules are counted in optimizer steps).
+    scheduler_interval: Literal["epoch", "step"] = "epoch"
     # No default: whether training stops early changes the number you report,
     # non-obviously, so every Trainer states its choice explicitly. Pass
     # `None` to train the full epoch count, or a dict of EarlyStopping kwargs.
@@ -43,7 +48,7 @@ class TrainerSettings(FormattedBase):
 
     @field_validator("logdir")
     @classmethod
-    def check_path(cls, logdir: Path) -> Path:  # noqa: N805
+    def check_path(cls, logdir: Path) -> Path:
         # Normalise only -- no filesystem access here. Directory creation is
         # lazy, deferred to whatever actually writes into it: see
         # trainer.py's _timestamped_dir / EarlyStopping.save_checkpoint.

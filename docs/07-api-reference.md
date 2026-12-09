@@ -358,13 +358,14 @@ Trainer(
     reporters: Sequence[Reporter] = (),
     step: Step | None = None,
     progress: bool = True,
+    param_groups: Callable[[nn.Module], Iterable] | None = None,
 )
 Trainer.loop() -> TrainResult
 ```
 
 | Class | Fields / signature |
 |---|---|
-| `TrainerSettings` (pydantic) | `epochs: int`, `metrics: list[Callable]`, `logdir: Path`, `train_steps: int`, `valid_steps: int`, `optimizer_kwargs: dict = {}`, `scheduler_kwargs: dict \| None = {"factor": 0.1, "patience": 10}`, `earlystop_kwargs: dict \| None` **(required, no default)**. Plain data — no logging-backend field; see `reporters` above. |
+| `TrainerSettings` (pydantic) | `epochs: int`, `metrics: list[Callable]`, `logdir: Path`, `train_steps: int`, `valid_steps: int`, `optimizer_kwargs: dict = {}`, `scheduler_kwargs: dict \| None = {"factor": 0.1, "patience": 10}`, `scheduler_interval: Literal["epoch", "step"] = "epoch"`, `earlystop_kwargs: dict \| None` **(required, no default)**. Plain data — no logging-backend field; see `reporters` above. |
 | `TrainResult` (dataclass) | `epoch: int`, `train_loss: float`, `test_loss: float`, `metric_dict: dict[str, float]`, `stopped_epoch: int` — what `.loop()` returns. The first four describe the model `trainer.model` holds after the loop: the best epoch by the monitored quantity with early stopping, the last epoch without. `stopped_epoch` is the last epoch that ran (defaults to `epoch`). |
 | `Reporter` (`Protocol`) | `__call__(epoch: int, train_loss: float, test_loss: float, metric_dict: dict[str, float]) -> None` — any matching callable qualifies, no subclassing |
 | `Step` (`Protocol`) | `__call__(model: nn.Module, x: BatchTensor, y: torch.Tensor) -> torch.Tensor`. Default (built from `loss_fn`): `lambda model, x, y: loss_fn(model(x), y)`. Governs the loss computation in both `trainbatches()` and `evalbatches()` — see [§6.6](06-training.md#66-step-pluggable-loss-computation). |
@@ -373,6 +374,10 @@ Trainer.loop() -> TrainResult
 `Trainer.log_dir` is computed at construction (`logdir / f"{timestamp}-{hex6}"`) but never created
 on disk unless something writes to it — currently only `EarlyStopping.save_checkpoint` when
 `save=True`. mlflow/ray/tensorboard adapters: [10. Reporters cookbook](10-reporters.md).
+
+`param_groups` (the optimizer's parameter groups, built from the model) and
+`scheduler_interval` (step the scheduler per epoch or per optimizer step) are what fine-tuning
+needs: see [§6.7](06-training.md#67-fine-tuning-two-learning-rates-and-a-per-step-schedule).
 
 ---
 

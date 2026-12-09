@@ -143,9 +143,14 @@ class Trainer:
         reporters: Sequence[Reporter] = (),
         step: Step | None = None,
         progress: bool = True,
+        param_groups: Callable[[torch.nn.Module], Iterable] | None = None,
     ) -> None:
         """
         Args:
+            scheduler: a learning-rate scheduler class, built as
+                ``scheduler(optimizer, **settings.scheduler_kwargs)``. It is
+                stepped once per epoch, or after every optimizer step when
+                ``settings.scheduler_interval == "step"``.
             reporters: called once per epoch with
                 ``(epoch, train_loss, test_loss, metric_dict)``. Anything
                 matching that signature works -- see `Reporter`. Empty by
@@ -159,6 +164,13 @@ class Trainer:
                 `Trainer`s back to back) -- ray's own status table already
                 shows progress across trials, and nested per-trial bars are
                 pure overhead there.
+            param_groups: builds the optimizer's parameter groups from the
+                model, e.g. ``lambda m: [{"params": m.encoder.parameters(),
+                "lr": 1e-5}, {"params": m.head.parameters()}]`` to fine-tune a
+                pretrained part at a smaller learning rate than a fresh head.
+                `settings.optimizer_kwargs` are the defaults for every group;
+                a key in a group overrides them for that group, as in torch.
+                Defaults to `None`: the optimizer gets ``model.parameters()``.
         """
         self.model = model
         self.settings = settings
@@ -185,7 +197,9 @@ class Trainer:
         if self.device:
             self.model.to(self.device)
 
-        self.optimizer = optimizer(model.parameters(), **settings.optimizer_kwargs)
+        self.optimizer = optimizer(
+            self._parameters(model, param_groups), **settings.optimizer_kwargs
+        )
         self.last_epoch = 0
         # The epoch whose weights EarlyStopping.best_state holds; kept across
         # loop() calls, as EarlyStopping's own best loss is.
@@ -195,6 +209,18 @@ class Trainer:
             if settings.scheduler_kwargs is None:
                 raise ValueError("Missing 'scheduler_kwargs' in TrainerSettings.")
             self.scheduler = scheduler(self.optimizer, **settings.scheduler_kwargs)
+            if settings.scheduler_interval == "step" and isinstance(
+                self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+            ):
+                raise VectorMeshError(
+                    "ReduceLROnPlateau cannot be stepped with "
+                    "scheduler_interval='step'.",
+                    hint="ReduceLROnPlateau steps on the validation loss, which "
+                    "exists once per epoch, after evalbatches.",
+                    fix="use scheduler_interval='epoch' with ReduceLROnPlateau, or "
+                    "a per-step schedule such as OneCycleLR, LambdaLR or "
+                    "CosineAnnealingLR with scheduler_interval='step'.",
+                )
         else:
             self.scheduler = None
 
@@ -219,6 +245,28 @@ class Trainer:
                 )
         else:
             self.early_stopping = None
+
+    @staticmethod
+    def _parameters(
+        model: torch.nn.Module,
+        param_groups: Callable[[torch.nn.Module], Iterable] | None,
+    ) -> Iterable:
+        """What the optimizer is built on: ``model.parameters()``, or the
+        groups ``param_groups(model)`` returns."""
+        if param_groups is None:
+            return model.parameters()
+        groups = list(param_groups(model))
+        if not groups:
+            raise VectorMeshError(
+                "param_groups(model) returned no parameter groups.",
+                hint="the optimizer is built on what param_groups returns, so an "
+                "empty result leaves it nothing to train.",
+                fix='return a list of dicts, e.g. [{"params": '
+                'model.encoder.parameters(), "lr": 1e-5}, {"params": '
+                "model.head.parameters()}], or pass param_groups=None to train "
+                "model.parameters() with optimizer_kwargs.",
+            )
+        return groups
 
     def _bar(self, iterable: Iterable, **kwargs) -> Iterable:
         """`tqdm(iterable, **kwargs)` when `self.progress`, else `iterable` untouched."""
@@ -330,6 +378,8 @@ class Trainer:
             loss = self.step(self.model, x, y)
             loss.backward()
             self.optimizer.step()
+            if self.scheduler and self.settings.scheduler_interval == "step":
+                self.scheduler.step()
             loss_sum += float(loss.cpu().detach()) * len(y)
             examples += len(y)
         return loss_sum / examples
@@ -375,7 +425,7 @@ class Trainer:
             for m in self.settings.metrics:
                 metric_dict[str(m)] = m(y_all, yhat_all)
 
-        if self.scheduler:
+        if self.scheduler and self.settings.scheduler_interval == "epoch":
             if self.scheduler.__class__.__name__ == "ReduceLROnPlateau":
                 self.scheduler.step(test_loss)
             else:

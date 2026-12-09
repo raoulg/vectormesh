@@ -159,7 +159,13 @@ settings = TrainerSettings(
   passing explicitly anyway, the same way `earlystop_kwargs` is required — so the value in use is
   visible in your own code, not hidden behind a default you'd have to go look up.
 - `optimizer_kwargs` — defaults to `{}`: the optimizer class you pass keeps its own defaults
-  (`torch.optim.Adam`: `lr=1e-3`, `weight_decay=0`) unless you override them here.
+  (`torch.optim.Adam`: `lr=1e-3`, `weight_decay=0`) unless you override them here. With
+  `Trainer(..., param_groups=...)` they are the defaults of every group (§6.7).
+- `scheduler_interval` — `"epoch"` (default) or `"step"`, the names PyTorch Lightning uses.
+  `"epoch"` steps the scheduler once per epoch, after validation; `ReduceLROnPlateau` steps on
+  that epoch's validation loss. `"step"` steps it after every optimizer step, which is how
+  warmup, one-cycle and cosine schedules count; `ReduceLROnPlateau` with `"step"` raises a
+  `VectorMeshError` when the `Trainer` is built.
 - `logdir` — pass an **absolute** path; a relative one resolves against the notebook's cwd. This is
   only ever the *parent* of a run's actual directory — see §6.5 for what `Trainer` does with it.
 - `TrainerSettings` holds only hyperparameters — where to log to is a `Trainer` constructor
@@ -258,7 +264,97 @@ plain forward call is actually meaningful for scoring.
 
 ---
 
-## 6.7 The scripts
+## 6.7 Fine-tuning: two learning rates and a per-step schedule
+
+Fine-tuning trains a pretrained part and a fresh head together. The pretrained part already
+holds useful weights, so it gets a smaller learning rate than the head, which starts from
+random ones. In torch that is a list of parameter groups, each a dict with its own `"params"`
+and, where it differs, its own `"lr"`. `Trainer(..., param_groups=...)` takes a function that
+builds that list from the model; `optimizer_kwargs` fill in whatever a group leaves out.
+
+The learning rate of a fine-tuning run usually follows a schedule over optimizer steps: a short
+warmup from zero, then a decay. `scheduler_interval="step"` steps the scheduler after every
+optimizer step instead of once per epoch:
+
+```python
+import math
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
+
+from vectormesh.training import Trainer, TrainerSettings
+
+
+class Classifier(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Linear(16, 32), nn.GELU())  # the pretrained part
+        self.head = nn.Linear(32, 3)  # fresh
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.encoder(x))
+
+
+x, y = torch.randn(256, 16), torch.randint(0, 3, (256,))
+trainloader = DataLoader(TensorDataset(x, y), batch_size=32, shuffle=True)
+validloader = DataLoader(TensorDataset(x, y), batch_size=32)
+
+EPOCHS = 3
+total_steps = EPOCHS * len(trainloader)
+warmup_steps = total_steps // 10
+
+
+def warmup_then_cosine(step: int) -> float:
+    """A factor on every group's own lr: linear up to 1, then a cosine down to 0."""
+    if step < warmup_steps:
+        return (step + 1) / warmup_steps
+    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+    return 0.5 * (1 + math.cos(math.pi * progress))
+
+
+def encoder_slow_head_fast(model: nn.Module) -> list[dict]:
+    return [
+        {"params": model.encoder.parameters(), "lr": 1e-5},
+        {"params": model.head.parameters()},  # takes lr from optimizer_kwargs
+    ]
+
+
+settings = TrainerSettings(
+    epochs=EPOCHS,
+    metrics=[],
+    logdir=Path("logs").absolute(),
+    train_steps=len(trainloader),
+    valid_steps=len(validloader),
+    earlystop_kwargs=None,
+    optimizer_kwargs={"lr": 1e-3, "weight_decay": 0.01},
+    scheduler_kwargs={"lr_lambda": warmup_then_cosine},
+    scheduler_interval="step",
+)
+trainer = Trainer(
+    model=Classifier(),
+    settings=settings,
+    loss_fn=nn.CrossEntropyLoss(),
+    optimizer=torch.optim.AdamW,
+    traindataloader=trainloader,
+    validdataloader=validloader,
+    scheduler=torch.optim.lr_scheduler.LambdaLR,
+    param_groups=encoder_slow_head_fast,
+    progress=False,
+)
+result = trainer.loop()
+```
+
+`LambdaLR` multiplies each group's own learning rate by the same factor, so the encoder stays a
+hundred times slower than the head through the whole schedule. `OneCycleLR` sets the learning
+rate itself: give it one `max_lr` per group, `"max_lr": [1e-5, 1e-3]`, with
+`"total_steps": total_steps`. To freeze the pretrained part instead, leave it out of the groups
+(and set `requires_grad_(False)` on it, so no gradients are computed for it).
+
+---
+
+## 6.8 The scripts
 
 The `scripts/` folder is the batch counterpart to the notebooks — same pipelines, real dataset
 sizes, no subsampling.
@@ -302,7 +398,7 @@ uv run python scripts/train_moe_parallel.py    # 3. train
 
 ---
 
-## 6.8 Reproducibility checklist
+## 6.9 Reproducibility checklist
 
 Before comparing two runs, confirm they share:
 
@@ -315,7 +411,7 @@ Before comparing two runs, confirm they share:
 
 ---
 
-## 6.9 Tests and tooling
+## 6.10 Tests and tooling
 
 ```bash
 uv sync                              # install

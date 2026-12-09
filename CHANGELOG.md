@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+
+- **Parameter groups for fine-tuning.** `Trainer(..., param_groups=...)` takes a function that
+  builds the optimizer's parameter groups from the model, so a pretrained part can train at a
+  smaller learning rate than a fresh head:
+  `param_groups=lambda m: [{"params": m.encoder.parameters(), "lr": 1e-5}, {"params": m.head.parameters()}]`.
+  `optimizer_kwargs` are the defaults of every group, as in torch. The default, `None`, builds
+  the optimizer on `model.parameters()`. An empty result raises `VectorMeshError` when the
+  `Trainer` is built.
+- **A scheduler stepped per optimizer step.** `TrainerSettings.scheduler_interval` is `"epoch"`
+  (the default) or `"step"`, the names PyTorch Lightning uses. With `"step"` the scheduler steps
+  after every `optimizer.step()`, which is how warmup, one-cycle and cosine schedules count;
+  with `"epoch"` it steps once per epoch after validation. `ReduceLROnPlateau` with `"step"`
+  raises `VectorMeshError` when the `Trainer` is built, since it steps on the validation loss.
+- [Training §6.7](docs/06-training.md#67-fine-tuning-two-learning-rates-and-a-per-step-schedule):
+  fine-tuning with two learning rates and a warmup-then-cosine schedule, as an example that runs
+  in the tests.
+
 ## 0.19.3
 
 ### Changed
